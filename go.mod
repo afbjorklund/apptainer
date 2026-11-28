@@ -182,6 +182,7 @@ require (
 )
 
 replace (
+	github.com/apptainer/sif/v2 => github.com/afbjorklund/sif/v2 v2.25.1-0.20261128174755-aeec185fac1f
 	gopkg.in/yaml.v2 => go.yaml.in/yaml/v2 v2.4.0
 	gopkg.in/yaml.v3 => go.yaml.in/yaml/v3 v3.0.1
 )
