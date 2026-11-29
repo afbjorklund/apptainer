@@ -11,6 +11,10 @@ Changes since 1.6.x
 
 - Bundle erofs-utils (including erofsfuse) with Apptainer, for handling images
   in the erofs format. They are similar to squashfs-tools for squashfs format.
+- Enable "gzip" (i.e. DEFLATE) compression level 9 by default in erofs-utils,
+  to match the "gzip" (zlib) compression level 9 default in squashfs-tools.
+- Show progressbar by default in erofs-utils, showing number of blocks and
+  including machine-readable percentage to match feature in squashfs-tools.
 - Make `--reproducible` (and `APPTAINER_REPRODUCIBLE`) omit the legacy build
   date and Apptainer version labels, including inherited values, while
   preserving other legacy labels. Write the OCI creation date in UTC.
