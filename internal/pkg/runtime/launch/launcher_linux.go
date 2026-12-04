@@ -108,6 +108,14 @@ func NewLauncher(opts ...Option) (*Launcher, error) {
 //
 //nolint:maintidx
 func (l *Launcher) Exec(ctx context.Context, image string, args []string, instanceName string) error {
+	// The sandbox (microVM) engine is a distinct, non-namespaced runtime. It
+	// is driven directly in Go (no setuid C starter) and does not reuse the
+	// user namespace launch path below, so branch out as early as possible.
+	if l.cfg.Sandbox {
+		_, err := l.execSandbox(ctx, image, args, instanceName)
+		return err
+	}
+
 	var err error
 
 	var fakerootPath string

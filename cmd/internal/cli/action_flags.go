@@ -100,6 +100,11 @@ var (
 	runscriptTimeout string // runscript timeout
 
 	intelHpu bool
+
+	sandbox        bool
+	sandboxCPUs    int
+	sandboxMemMiB  int
+	sandboxRootMiB int
 )
 
 // --app
@@ -1023,5 +1028,10 @@ func init() {
 		cmdManager.RegisterFlagForCmd(&actionIntelHpuFlag, actionsInstanceCmd...)
 		cmdManager.RegisterFlagForCmd(&actionDeviceFlag, actionsCmd...)
 		cmdManager.RegisterFlagForCmd(&actionCdiDirsFlag, actionsCmd...)
+
+		cmdManager.RegisterFlagForCmd(&actionSandboxFlag, actionsInstanceCmd...)
+		cmdManager.RegisterFlagForCmd(&actionSandboxCPUsFlag, actionsInstanceCmd...)
+		cmdManager.RegisterFlagForCmd(&actionSandboxMemFlag, actionsInstanceCmd...)
+		cmdManager.RegisterFlagForCmd(&actionSandboxRootDiskFlag, actionsInstanceCmd...)
 	})
 }

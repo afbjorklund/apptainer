@@ -21,4 +21,22 @@ if [ ! -f "go.mod" ]; then
   exit 255
 fi
 
+# The report call is driven by `go list` under the hood, which honours
+# GOFLAGS for build tags. The existing LICENSE_DEPENDENCIES.md already
+# reflects apptainer's default build-tag set (oci_engine,
+# apptainer_engine, fakeroot_engine); we only need to *add* tags that
+# pull in new dependencies which that baseline misses. As of this
+# writing the only such tag is `sandbox_engine`, which enables the
+# microsandbox SDK import in
+# pkg/runtime/engine/sandbox/sandbox_sandbox.go.
+#
+# When a new engine is added in the future, append its build tag to
+# EXTRA_TAGS below.
+EXTRA_TAGS="sandbox_engine"
+
+if [ -n "${EXTRA_TAGS}" ]; then
+  GOFLAGS="-tags=${EXTRA_TAGS}"
+  export GOFLAGS
+fi
+
 $(go env GOROOT)/bin/go run github.com/google/go-licenses@v1.6.0 report ./... --ignore github.com/apptainer/apptainer --template scripts/LICENSE_DEPENDENCIES.tpl > LICENSE_DEPENDENCIES.md

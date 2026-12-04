@@ -396,6 +396,10 @@ github.com/stretchr/testify v1.6.1/go.mod h1:6Fq8oRcR53rry900zMqJjRRixrwX3KX962/
 github.com/stretchr/testify v1.7.0/go.mod h1:6Fq8oRcR53rry900zMqJjRRixrwX3KX962/h/Wwjteg=
 github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
 github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
+github.com/superradcompany/microsandbox/sdk/go v0.8.4 h1:QIHVxyLWH2KJdK/5Y2mXSxjzaMvIqOnruDnLSm9d5Eo=
+github.com/superradcompany/microsandbox/sdk/go v0.8.4/go.mod h1:KUIzwHFySj5kj5GK4KBAedLtOfGM+07pe6r6ZflfZEg=
+github.com/superradcompany/microsandbox/sdk/go/core v0.8.4 h1:M7ca9lRyKKKYu7qt+YOV7QEVPgUqf7edyarv43dJ18E=
+github.com/superradcompany/microsandbox/sdk/go/core v0.8.4/go.mod h1:UqeGW1GYxxMR/M2b+R+C54jkloA5/JiV6A8PPMUcuE4=
 github.com/tj/assert v0.0.0-20171129193455-018094318fb0/go.mod h1:mZ9/Rh9oLWpLLDRpvE+3b7gP/C2YyLFYxNmcLnPTMe0=
 github.com/tj/assert v0.0.3 h1:Df/BlaZ20mq6kuai7f5z2TvPFiwC3xaWJSDQNiIS3Rk=
 github.com/tj/assert v0.0.3/go.mod h1:Ne6X72Q+TB1AteidzQncjw9PabbMp4PBMZ1k+vd1Pvk=

@@ -177,6 +177,16 @@ type launchOptions struct {
 
 	// IntelHpu enables Intel(R) Gaudi accelerator support.
 	IntelHpu bool
+
+	// Sandbox requests launching the image inside a microVM (the sandbox
+	// engine) instead of the default user namespace engine.
+	Sandbox bool
+	// SandboxCPUs sets the number of vCPUs for a sandbox.
+	SandboxCPUs int
+	// SandboxMemMiB sets the sandbox memory reservation, in mebibytes.
+	SandboxMemMiB int
+	// SandboxUpperMiB sets the sandbox writable root disk reservation, in mebibytes.
+	SandboxUpperMiB int
 }
 
 type Launcher struct {
@@ -681,6 +691,39 @@ func OptCdiDirs(dirs []string) Option {
 func OptIntelHpu(b bool) Option {
 	return func(lo *launchOptions) error {
 		lo.IntelHpu = b
+		return nil
+	}
+}
+
+// OptSandbox requests launching the image inside a microVM rather than the
+// default user namespace engine.
+func OptSandbox(b bool) Option {
+	return func(lo *launchOptions) error {
+		lo.Sandbox = b
+		return nil
+	}
+}
+
+// OptSandboxCPUs sets the number of vCPUs used by the sandbox when b is set.
+func OptSandboxCPUs(n int) Option {
+	return func(lo *launchOptions) error {
+		lo.SandboxCPUs = n
+		return nil
+	}
+}
+
+// OptSandboxMemMiB sets the sandbox memory reservation, in mebibytes.
+func OptSandboxMemMiB(n int) Option {
+	return func(lo *launchOptions) error {
+		lo.SandboxMemMiB = n
+		return nil
+	}
+}
+
+// OptSandboxUpperMiB sets the sandbox writable root disk reservation, in mebibytes.
+func OptSandboxUpperMiB(n int) Option {
+	return func(lo *launchOptions) error {
+		lo.SandboxUpperMiB = n
 		return nil
 	}
 }
