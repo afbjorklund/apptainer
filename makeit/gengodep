@@ -59,7 +59,13 @@ TEMPLATE
 
 function find_embedded_files () {
   local -r module_file="${1}"
-  grep "go:embed" "${module_file}" | sed -e 's|.* ||'
+  # Match only real //go:embed directives — anchored to the start of the
+  # line (with any leading whitespace) — so that comments mentioning
+  # "//go:embed" in prose (e.g. a package docstring) are not mistaken for
+  # directives. Without this anchor, packages whose Go files mention
+  # "//go:embed" in comments produce spurious make dependencies named
+  # after the last word of each such comment line.
+  grep -E '^[[:space:]]*//go:embed([[:space:]]|$)' "${module_file}" | sed -e 's|.* ||'
 }
 
 function report_embedded_files() {
