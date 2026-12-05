@@ -13,9 +13,14 @@ package sandbox
 
 import (
 	"context"
+	"errors"
 
 	"github.com/apptainer/apptainer/pkg/runtime/engine/sandbox/config"
 )
+
+// errNotBuilt is returned when --sandbox is requested of a build that was
+// configured without the sandbox (microVM) engine.
+var errNotBuilt = errors.New("this Apptainer build was configured without the sandbox (microVM) engine; rebuild with the sandbox_engine build tag, or run without --sandbox to use the user namespace engine")
 
 // Exec is the entry point for launching a SIF image inside a microsandbox.
 // This build was configured without the sandbox (microVM) engine, so any

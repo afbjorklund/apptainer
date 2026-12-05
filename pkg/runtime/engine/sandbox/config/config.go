@@ -31,6 +31,15 @@ const (
 	DefaultMemMiB = 1024
 	// DefaultUpperMiB is the writable root disk reservation, in mebibytes.
 	DefaultUpperMiB = 2048
+	// DefaultBaseImage is the small base (boot) image the microVM boots from.
+	// It provides the shell, squashfuse, and the in-guest overlay/chroot
+	// tooling used to compose the SIF's read-only content into a writable
+	// root. Production builds bundle a pre-built image (no runtime download);
+	// this default pulls a small base and installs what it needs at first use.
+	DefaultBaseImage = "alpine:3.22"
+	// FlatRootMinMiB is the microsandbox minimum size (MiB) for a flat ext4
+	// root disk; requests below it are rejected by the runtime.
+	FlatRootMinMiB = 256
 )
 
 // Config describes how a SIF image should be launched inside a microsandbox.
@@ -66,6 +75,15 @@ type Config struct {
 	Labels map[string]string
 	// HomeDir is the host home directory to expose to the in-guest user.
 	HomeDir string
+
+	// BaseImage is the OCI reference (or prebuilt ext4 image) the microVM
+	// boots from. It supplies the shell, squashfuse, and the in-guest
+	// overlay/chroot tooling. Empty falls back to DefaultBaseImage.
+	BaseImage string
+	// NetworkPublic allows the base image to reach the public network. This is
+	// only needed to (transiently) install tooling at first use; production
+	// bundles a self-contained image and leaves this off.
+	NetworkPublic bool
 
 	// Quiet suppresses sandbox-level log output.
 	Quiet bool

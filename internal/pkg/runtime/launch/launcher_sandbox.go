@@ -12,6 +12,7 @@ package launch
 import (
 	"context"
 	"fmt"
+	"os"
 
 	"github.com/apptainer/apptainer/pkg/runtime/engine/sandbox"
 	sandboxConfig "github.com/apptainer/apptainer/pkg/runtime/engine/sandbox/config"
@@ -22,10 +23,11 @@ import (
 // from the default user namespace path; it configures and hands off to the
 // sandbox engine in-process.
 //
-// Phase 1 only: assembles the Config and dispatches to the engine, which
-// currently returns a "not yet implemented" error. Later phases implement
-// the runtime (rootfs extraction, in-guest overlay, user selection,
-// stdio wiring, exit-code propagation).
+// Phase 2: assembles the Config (resource limits, base image, network) and
+// dispatches to the engine. The engine boots the base image (config.
+// DefaultBaseImage by default), binds the SIF read-only, composes the
+// guest root from the SIF's squashfs partition plus the flat ext4 upper, and
+// runs the requested action as the SIF's own non-root user.
 func (l *Launcher) execSandbox(ctx context.Context, image string, args []string, instanceName string) (int, error) {
 	cfg := sandboxConfig.NewConfig()
 	cfg.Image = image
@@ -33,19 +35,23 @@ func (l *Launcher) execSandbox(ctx context.Context, image string, args []string,
 	cfg.CPUs = l.sandboxCPUs()
 	cfg.MemMiB = l.sandboxMemMiB()
 	cfg.UpperMiB = l.sandboxUpperMiB()
-
+	cfg.BaseImage = sandboxConfig.DefaultBaseImage
+	cfg.NetworkPublic = true // only needed to (transiently) apk-add tooling in the base image
 	if instanceName != "" {
 		cfg.Instance = true
 	}
 
-	sylog.Debugf("sandbox engine dispatch: image=%s cpus=%d mem=%dMiB upper=%dMiB instance=%v",
-		image, cfg.CPUs, cfg.MemMiB, cfg.UpperMiB, cfg.Instance)
+	sylog.Debugf("sandbox engine dispatch: image=%s cpus=%d mem=%dMiB upper=%dMiB instance=%v base=%s",
+		image, cfg.CPUs, cfg.MemMiB, cfg.UpperMiB, cfg.Instance, cfg.BaseImage)
 
 	code, execErr := sandbox.Exec(ctx, cfg)
 	if execErr != nil {
 		return code, fmt.Errorf("while executing in sandbox: %w", execErr)
 	}
-	return code, nil
+	if code != 0 {
+		os.Exit(code) // propagate the guest exit code
+	}
+	return 0, nil
 }
 
 // sandboxCPUs returns the configured sandbox vCPU count, using the engine
