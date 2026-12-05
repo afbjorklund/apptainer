@@ -136,12 +136,12 @@ func TestBuildEngineScriptShell(t *testing.T) {
 	// su to the caller, starting the caller's shell (passed as $0)
 	assert.Contains(t, script, `exec "$0"`)
 	assert.Contains(t, script, `"$USER_SHELL"`)
-	// cwd falls back to the home path and finally to /
-	assert.Contains(t, script, "cd ~ ")
-	assert.Contains(t, script, "cd /")
+	// The shell pins the prompt (PS1) for bash via PROMPT_COMMAND
+	assert.Contains(t, script, "Apptainer> ")
+	assert.Contains(t, script, "PROMPT_COMMAND")
 }
 
-func TestBuildEngineScriptHomeBind(t *testing.T) {
+func TestBuildEngineScriptBinds(t *testing.T) {
 	p := engineScriptParams{
 		Caller: &config.GuestUser{
 			Name: "dev",
@@ -149,12 +149,59 @@ func TestBuildEngineScriptHomeBind(t *testing.T) {
 			GID:  1000,
 			Dir:  "/home/dev",
 		},
-		Action:   []string{"/.singularity.d/actions/exec", "whoami"},
-		Offset:   0,
-		HomeBind: &homeBind{Src: "/host-home", Dst: "/home/dev"},
+		Action: []string{"/.singularity.d/actions/exec", "whoami"},
+		Offset: 0,
+		Binds: []bindMount{
+			{Src: "/host-home", Dst: "/home/dev"},
+			{Src: "/host-bind-0", Dst: "/data", RO: true},
+		},
 	}
 	script := buildEngineScript(p)
 	assert.Contains(t, script, "mount --bind")
 	assert.Contains(t, script, "'/host-home'")
 	assert.Contains(t, script, "'/merged/home/dev'")
+	// A read-only bind mounts with ",ro"
+	assert.Contains(t, script, "mount --bind,ro '/host-bind-0' '/merged/data'")
+}
+
+func TestBuildEngineScriptContain(t *testing.T) {
+	p := engineScriptParams{
+		Caller: &config.GuestUser{
+			Name: "dev",
+			UID:  1000,
+			GID:  1000,
+			Dir:  "/home/dev",
+		},
+		Action:  []string{"/.singularity.d/actions/exec", "whoami"},
+		Offset:  0,
+		Contain: true,
+	}
+	script := buildEngineScript(p)
+	// --contain shadows /tmp (and /var/tmp) with fresh tmpfs owned by the caller
+	assert.Contains(t, script, "mount -t tmpfs tmpfs /merged/tmp")
+	assert.Contains(t, script, "mount -t tmpfs tmpfs /merged/var/tmp")
+	assert.Contains(t, script, "chown 1000:1000 /merged/tmp /merged/var/tmp")
+	// No home bind is mounted when home is not shared under --contain
+	assert.NotContains(t, script, "mount --bind '/host-home'")
+}
+
+func TestBuildEngineScriptCwd(t *testing.T) {
+	p := engineScriptParams{
+		Caller: &config.GuestUser{
+			Name: "dev",
+			UID:  1000,
+			GID:  1000,
+			Dir:  "/home/dev",
+		},
+		Action: []string{"/.singularity.d/actions/run", "hello"},
+		Offset: 0,
+		Cwd:    "/srv/work",
+	}
+	script := buildEngineScript(p)
+	// The action starts in the host cwd, falling back to the home then /.
+	// The cwd path is shell-quoted (and re-quoted when the inner command is
+	// passed to su -c), so assert on the unquoted fallback chain and the
+	// presence of the path.
+	assert.Contains(t, script, "cd ${HOME:-/} 2>/dev/null || cd /")
+	assert.Contains(t, script, "/srv/work")
 }

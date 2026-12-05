@@ -86,8 +86,11 @@ type Config struct {
 	// --nohome behavior).
 	NoHome bool
 	// Contain starts the container with a minimal environment, including an
-	// empty home (--contain / --containall behavior).
+	// empty home (/tmp) (--contain / --containall behavior).
 	Contain bool
+	// Bindings are explicit host→guest directory binds (from -B/--bind), each
+	// virtiofs-bound into the guest and bind-mounted into the merged root.
+	Bindings []Binding
 
 	// Quiet suppresses sandbox-level log output.
 	Quiet bool
@@ -95,6 +98,18 @@ type Config struct {
 	Instance bool
 	// RunscriptTimeout bounds the lifetime of the in-guest command.
 	RunscriptTimeout time.Duration
+}
+
+// Binding describes an explicit host→guest directory bind (a -B/--bind
+// entry). It covers plain directories (virtiofs bind, Phase 4). Image and
+// archive source binds (`image-src=` / `archive-src=`) are a later phase.
+type Binding struct {
+	// Src is the host directory to bind.
+	Src string
+	// Dst is the destination path under the guest merge root.
+	Dst string
+	// Readonly mounts the bind read-only into the guest.
+	Readonly bool
 }
 
 // GuestUser is the identity a guest command runs as.

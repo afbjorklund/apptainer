@@ -98,32 +98,52 @@ func Exec(ctx context.Context, cfg *config.Config) (int, error) {
 
 	name := sandboxNameRoot + "-" + strconv.FormatInt(time.Now().UnixNano(), 10)
 
-	// Expose the caller's host home, when it is a real existing directory, as
-	// a read-only virtiofs bind the in-guest script bind-mounts into the
-	// merged root.
-	var hb *homeBind
-	// Share the caller's host home with the guest (apptainer's model, not
-	// docker's) unless --contain / --nohome (NoHome/Contain) are set.
-	shareHome := !cfg.NoHome && !cfg.Contain
-	if shareHome {
-		if home := caller.Dir; home != "" && home != "/" && isDir(home) {
-			hb = &homeBind{Src: hostHomeGuestPath, Dst: home}
-		}
+	// The initial working directory is the host cwd when the guest has it
+	// (after bind mounts); the in-guest script falls back to the caller's
+	// home, then "/", matching the container engine.
+	cwd, _ := os.Getwd()
+
+	// Directory binds: the caller's host home (apptainer's model, shared
+	// unless --contain / --nohome) plus any -B/--bind entries. Each is
+	// virtiofs-bound into the guest and bind-mounted into the merged root by
+	// the in-guest script. The Owner pin fixes the default "present as
+	// uid:gid 0:0" behavior so the caller (uid N) can actually read and
+	// write its own bind contents; RO is a per-bind attribute.
+	owner := &msb.MountOwner{
+		UID: caller.UID,
+		GID: caller.GID,
 	}
-
-	script := buildEngineScript(engineScriptParams{
-		Caller:   caller,
-		Action:   cfg.Command,
-		Offset:   offset,
-		HomeBind: hb,
-	})
-
+	var binds []bindMount
 	mounts := map[string]msb.MountConfig{
 		"/sif.img": msb.Mount.Bind(cfg.Image, msb.MountOptions{Readonly: true}),
 	}
-	if hb != nil {
-		mounts[hb.Src] = msb.Mount.Bind(hb.Dst, msb.MountOptions{Readonly: true})
+	shareHome := !cfg.NoHome && !cfg.Contain
+	if shareHome {
+		if home := caller.Dir; home != "" && home != "/" && isDir(home) {
+			binds = append(binds, bindMount{Src: hostHomeGuestPath, Dst: home})
+			mounts[hostHomeGuestPath] = msb.Mount.Bind(home, msb.MountOptions{
+				Readonly: false,
+				Owner:    owner,
+			})
+		}
 	}
+	for i, b := range cfg.Bindings {
+		src := fmt.Sprintf("/host-bind-%d", i)
+		binds = append(binds, bindMount{Src: src, Dst: b.Dst, RO: b.Readonly})
+		mounts[src] = msb.Mount.Bind(b.Src, msb.MountOptions{
+			Readonly: b.Readonly,
+			Owner:    owner,
+		})
+	}
+
+	script := buildEngineScript(engineScriptParams{
+		Caller:  caller,
+		Action:  cfg.Command,
+		Offset:  offset,
+		Binds:   binds,
+		Cwd:     cwd,
+		Contain: cfg.Contain,
+	})
 
 	// execOpts that are safe in both the streaming (TTY) and blocking
 	// (non-TTY) paths. TTY + stdin pipe are added only on the streaming path

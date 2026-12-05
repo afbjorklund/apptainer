@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 
+	apptainerConfig "github.com/apptainer/apptainer/pkg/runtime/engine/apptainer/config"
 	"github.com/apptainer/apptainer/pkg/runtime/engine/sandbox"
 	sandboxConfig "github.com/apptainer/apptainer/pkg/runtime/engine/sandbox/config"
 	"github.com/apptainer/apptainer/pkg/sylog"
@@ -40,11 +41,23 @@ func (l *Launcher) execSandbox(ctx context.Context, image string, args []string,
 	cfg.UpperMiB = l.sandboxUpperMiB()
 	cfg.BaseImage = sandboxConfig.DefaultBaseImage
 	cfg.NetworkPublic = true // only needed to (transiently) apk-add tooling in the base image
-	if instanceName != "" {
-		cfg.Instance = true
-	}
 	cfg.NoHome = l.cfg.NoHome
 	cfg.Contain = l.cfg.Contain || l.cfg.ContainAll
+
+	// Wire -B/--bind (host directories) into the engine as explicit binds.
+	// The caller's home is handled separately by the engine (apptainer's
+	// model); these are the user-supplied additional binds.
+	if binds, err := apptainerConfig.ParseBindPath(l.cfg.BindPaths); err != nil {
+		return 1, fmt.Errorf("while parsing bind paths: %w", err)
+	} else {
+		for _, b := range binds {
+			cfg.Bindings = append(cfg.Bindings, sandboxConfig.Binding{
+				Src:      b.Source,
+				Dst:      b.Destination,
+				Readonly: b.Readonly(),
+			})
+		}
+	}
 
 	// Resolve the caller identity (the host's current user) and set it in
 	// the engine config; never default to root, never pick out of the image.
