@@ -61,20 +61,17 @@ type Config struct {
 	// UpperMiB is the writable root disk reservation, in mebibytes.
 	UpperMiB int
 
-	// User is the in-guest user, in uid:gid or name form, that the command
-	// should run as. Empty means the engine selects the image's default
-	// non-root user.
-	User string
-	// TargetUID / TargetGID are the numeric ids to run the guest command as.
-	TargetUID int
-	TargetGID int
+	// Caller is the identity the guest command runs as. It mirrors the
+	// calling host user (apptainer's identity model: the host's /etc/passwd
+	// is the source of truth). The engine patches the guest's /etc/passwd
+	// and /etc/group with this row and su's to it; it never selects a user
+	// from the image, and never defaults to root.
+	Caller *GuestUser
 
 	// Env is the environment to set for the guest command.
 	Env map[string]string
 	// Labels are user supplied KEY=VAL metadata recorded on the sandbox.
 	Labels map[string]string
-	// HomeDir is the host home directory to expose to the in-guest user.
-	HomeDir string
 
 	// BaseImage is the OCI reference (or prebuilt ext4 image) the microVM
 	// boots from. It supplies the shell, squashfuse, and the in-guest
@@ -85,12 +82,36 @@ type Config struct {
 	// bundles a self-contained image and leaves this off.
 	NetworkPublic bool
 
+	// NoHome disables mounting the caller's host home into the guest (the
+	// --nohome behavior).
+	NoHome bool
+	// Contain starts the container with a minimal environment, including an
+	// empty home (--contain / --containall behavior).
+	Contain bool
+
 	// Quiet suppresses sandbox-level log output.
 	Quiet bool
 	// Instance runs the sandbox detached, persisting it for later exec/stop.
 	Instance bool
 	// RunscriptTimeout bounds the lifetime of the in-guest command.
 	RunscriptTimeout time.Duration
+}
+
+// GuestUser is the identity a guest command runs as.
+type GuestUser struct {
+	// Name is the user name.
+	Name string
+	// UID is the numeric user id.
+	UID uint32
+	// GID is the numeric primary group id.
+	GID uint32
+	// Gecos is the user's gecos field (ignored when writing the passwd
+	// entry, but kept for completeness).
+	Gecos string
+	// Dir is the user's home directory on the host.
+	Dir string
+	// Shell is the user's login shell on the host.
+	Shell string
 }
 
 // NewConfig returns a Config populated with the microsandbox resource

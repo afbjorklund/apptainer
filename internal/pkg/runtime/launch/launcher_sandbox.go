@@ -23,11 +23,14 @@ import (
 // from the default user namespace path; it configures and hands off to the
 // sandbox engine in-process.
 //
-// Phase 2: assembles the Config (resource limits, base image, network) and
-// dispatches to the engine. The engine boots the base image (config.
-// DefaultBaseImage by default), binds the SIF read-only, composes the
-// guest root from the SIF's squashfs partition plus the flat ext4 upper, and
-// runs the requested action as the SIF's own non-root user.
+// The engine boots the base image, binds the SIF read-only, composes the
+// guest root from the SIF's squashfs partition plus the writable ext4 upper,
+// and runs the requested action as the caller.
+//
+// The caller identity mirrors apptainer's model: the host's current user is
+// resolved from the host's /etc/passwd (never out of the image, never root
+// by default). The host home directory is shared with the guest (apptainer's
+// model, not the docker model) unless --contain / --nohome are set.
 func (l *Launcher) execSandbox(ctx context.Context, image string, args []string, instanceName string) (int, error) {
 	cfg := sandboxConfig.NewConfig()
 	cfg.Image = image
@@ -40,9 +43,38 @@ func (l *Launcher) execSandbox(ctx context.Context, image string, args []string,
 	if instanceName != "" {
 		cfg.Instance = true
 	}
+	cfg.NoHome = l.cfg.NoHome
+	cfg.Contain = l.cfg.Contain || l.cfg.ContainAll
 
-	sylog.Debugf("sandbox engine dispatch: image=%s cpus=%d mem=%dMiB upper=%dMiB instance=%v base=%s",
-		image, cfg.CPUs, cfg.MemMiB, cfg.UpperMiB, cfg.Instance, cfg.BaseImage)
+	// Resolve the caller identity (the host's current user) and set it in
+	// the engine config; never default to root, never pick out of the image.
+	call, err := sandbox.CallerFromHost()
+	if err != nil {
+		return 1, fmt.Errorf("while resolving the calling user: %w", err)
+	}
+	cfg.Caller = call
+
+	// GPU / CDI / network are not supported in the sandbox (microVM) engine.
+	// Rather than silently dropping them, fail with a clear error.
+	if l.cfg.Nvidia || l.cfg.NvCCLI {
+		return 1, errSandboxUnsupported("--nv, --nvccli (GPU/NVIDIA) are not supported in sandbox mode yet")
+	}
+	if l.cfg.Rocm {
+		return 1, errSandboxUnsupported("--rocm is not supported in sandbox mode yet")
+	}
+	if len(l.cfg.Devices) > 0 {
+		return 1, errSandboxUnsupported("device passing (--device) is not supported in sandbox mode yet")
+	}
+	if len(l.cfg.CdiDirs) > 0 {
+		return 1, errSandboxUnsupported("CDI (--cdi-dirs) is not supported in sandbox mode yet")
+	}
+	if l.cfg.Network != "" || l.cfg.IntelHpu {
+		return 1, errSandboxUnsupported("--net/--intelhpu are not supported in sandbox mode yet")
+	}
+
+	sylog.Debugf("sandbox engine dispatch: image=%s cpus=%d mem=%dMiB upper=%dMiB instance=%v base=%s caller=%d:%d(%s)",
+		image, cfg.CPUs, cfg.MemMiB, cfg.UpperMiB, cfg.Instance, cfg.BaseImage,
+		cfg.Caller.UID, cfg.Caller.GID, cfg.Caller.Name)
 
 	code, execErr := sandbox.Exec(ctx, cfg)
 	if execErr != nil {
@@ -52,6 +84,13 @@ func (l *Launcher) execSandbox(ctx context.Context, image string, args []string,
 		os.Exit(code) // propagate the guest exit code
 	}
 	return 0, nil
+}
+
+// errSandboxUnsupported wraps a feature that the sandbox engine does not
+// yet provide. It is a hard error so users get a clear message rather than
+// a silent no-op.
+func errSandboxUnsupported(feature string) error {
+	return fmt.Errorf("%s", feature)
 }
 
 // sandboxCPUs returns the configured sandbox vCPU count, using the engine
