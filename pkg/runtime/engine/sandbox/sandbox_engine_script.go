@@ -23,16 +23,35 @@ import (
 // login shell instead of running the image's action script.
 const shellActionPath = "/.singularity.d/actions/shell"
 
-// bindMount describes an explicit host→guest directory bind. Src is the guest
-// path the host dir is virtiofs-bound at (via msb.WithMounts); Dst is the path
-// under the merged root it is bind-mounted into; RO marks a read-only bind.
+// bindMount describes one explicit host→guest bind. IsFileBind distinguishes
+// the two materialisation strategies:
+//
+//   - false: a plain host directory, virtiofs-bound at Src and
+//     `mount --bind`-ed into the merged root at Dst.
+//   - true:  an image-src / archive-src source (a file), virtiofs-bound at
+//     Src, FUSE-mounted in-guest at a deterministic mountpoint (squashfuse /
+//     fuse2fs / a FUSE archiver), then mountpoint+SubPath bind-mounted into
+//     the merged root at Dst.
 type bindMount struct {
-	// Src is the guest path of the virtiofs bind of the host dir.
+	// IsFileBind marks an image-src / archive-src (file) source.
+	IsFileBind bool
+	// Src is the guest path the host source is virtiofs-bound at: a directory
+	// for plain dir binds, a file for FUSE image / archive binds.
 	Src string
 	// Dst is the destination path under the merged root.
 	Dst string
 	// RO mounts the bind read-only.
 	RO bool
+	// FSType names the in-guest FUSE filesystem: "squashfs", "ext3", or
+	// "archive". Empty for a plain dir bind.
+	FSType string
+	// Offset is the superblock offset within the source file (squashfuse /
+	// fuse2fs -o offset=N); non-zero for a SIF data partition, 0 for a
+	// standalone image. Ignored for archives.
+	Offset uint64
+	// SubPath is the path inside the source to mount. "/" (or empty) means
+	// the whole source; a real path for `image-src=`/`archive-src=`.
+	SubPath string
 }
 
 // engineScriptParams carries everything the in-guest engine script needs.
@@ -237,18 +256,124 @@ func buildEngineScript(p engineScriptParams) string {
 	}, "\n") + "\n"
 }
 
-// bindMountCommand is the POSIX sh statement that bind-mounts one virtiofs
-// directory bind (b.Src) into the merged root at its destination (b.Dst).
-// The destination is created first (required to bind onto a new dir) and
-// mounted read-only when requested. A failure is non-fatal (a missing host
-// dir is a no-op for that bind).
+// bindMountCommand emits the POSIX sh statements that deliver one bind into the
+// merged root. A plain directory bind (IsFileBind false) is a `mount --bind`
+// of the virtiofs dir into the merge root. An image-src / archive-src bind
+// (IsFileBind true) FUSE-mounts the source file at a deterministic mountpoint,
+// then bind-mounts the requested sub-path into the merge root.
+//
+// A bind failure is non-fatal (matches the Phase 4 home-bind): one malformed
+// source must not abort the rest of the container.
 func bindMountCommand(b bindMount) string {
-	dst := "/merged" + b.Dst
-	line := "mkdir -p " + shellSingleQuote(dst) + " 2>/dev/null || true\n"
+	if !b.IsFileBind {
+		return plainBindCommand(b)
+	}
+	tool := fuseToolFor(b.FSType)
+	if tool == "" {
+		return plainBindCommand(b)
+	}
+	return fuseBindBlock(b, tool)
+}
+
+// plainBindCommand bind-mounts a virtiofs dir b.Src into the merge root at b.Dst.
+func plainBindCommand(b bindMount) string {
+	dst := shellSingleQuote("/merged" + b.Dst)
 	ro := ""
 	if b.RO {
 		ro = ",ro"
 	}
-	line += "mount --bind" + ro + " " + shellSingleQuote(b.Src) + " " + shellSingleQuote(dst) + " 2>/dev/null || true\n"
-	return line
+	return "mkdir -p " + dst + " 2>/dev/null || true\n" +
+		"mount --bind" + ro + " " + shellSingleQuote(b.Src) + " " + dst + " 2>/dev/null || true\n"
+}
+
+// fuseBindBlock FUSE-mounts b.Src into a deterministic mountpoint under /binds,
+// then bind-mounts the requested sub-path into the merge root at b.Dst.
+//
+// The FUSE tool foregrounds with -f (squashfuse/fuse2fs); archivemount-ng
+// daemonises on its own. Either way the launch is backgrounded and we poll
+// for the mountpoint to populate before the bind.
+func fuseBindBlock(b bindMount, tool string) string {
+	// A deterministic, collision-free mountpoint derived from the guest Src.
+	at := "/binds/" + strings.TrimPrefix(b.Src, "/")
+	if strings.ContainsAny(at, "' ") {
+		// Rare but keep it safe: never shell-inject via a path with space/quote.
+		at = "/binds/bind-" + strconv.Itoa(int(len(at))) + "-" + strconv.Itoa(len(tool))
+	}
+	// The final bind source: the mountpoint plus the requested sub-path.
+	sub := b.SubPath
+	if sub == "" {
+		sub = "/"
+	}
+	stripped := strings.TrimPrefix(sub, "/")
+	var bindSrc string
+	if stripped == "" {
+		bindSrc = at
+	} else {
+		bindSrc = at + "/" + stripped
+	}
+	// squashfs and archives are read-only by nature (apptainer model: squashfs
+	// image-src and archive-src are always ro); ext3 honours the user's ro/rw.
+	roOpt := ""
+	if b.RO || b.FSType == "archive" || b.FSType == "squashfs" {
+		roOpt = ",ro"
+	}
+
+	// Launch the FUSE tool per its CLI conventions: squashfuse and fuse2fs
+	// take `-o <opts>` then `-f` (stay foreground) then `<src> <dst>`; we
+	// shell-background them here. archivemount takes `<src> <dst>` then `-o`.
+	var launch []string
+	launch = append(launch, tool)
+	switch b.FSType {
+	case "squashfs":
+		if b.Offset > 0 {
+			launch = append(launch, "-o", "offset="+strconv.FormatUint(b.Offset, 10))
+		}
+	case "ext3":
+		if b.RO {
+			launch = append(launch, "-o", "ro")
+		}
+	case "archive":
+		launch = append(launch, "-o", "readonly")
+	}
+	if b.FSType == "squashfs" || b.FSType == "ext3" {
+		launch = append(launch, "-f")
+	}
+	launch = append(launch, shellSingleQuote(b.Src), shellSingleQuote(at))
+
+	lines := []string{
+		"# FUSE-bind " + tool + ": " + b.Src + " -> " + at,
+		"command -v " + tool + " >/dev/null 2>&1 || apk add --no-cache " + tool + " >/dev/null 2>&1 || true",
+		"if command -v " + tool + " >/dev/null 2>&1; then",
+		"\tmkdir -p " + shellSingleQuote(at) + " 2>/dev/null || true",
+		"\t" + strings.Join(launch, " ") + " </dev/null >/dev/null 2>&1 &",
+		"# Poll up to ~5 s for the FUSE mountpoint to expose its tree (the",
+		"# mount attaches asynchronously after the process forks).",
+		"for _ in $(seq 1 25); do",
+		"\tif [ -n \"$(ls -A " + at + " 2>/dev/null)\" ]; then break; fi",
+		"\tsleep 0.2",
+		"done",
+		"fi",
+		"mkdir -p " + shellSingleQuote("/merged"+b.Dst) + " 2>/dev/null || true",
+		"if [ -d " + shellSingleQuote(bindSrc) + " ]; then",
+		"\tmount --bind" + roOpt + " " + shellSingleQuote(bindSrc) + " " + shellSingleQuote("/merged"+b.Dst) + " 2>/dev/null || true",
+		"fi",
+	}
+	return strings.Join(lines, "\n") + "\n"
+}
+
+// fuseToolFor maps the FSType set to the Alpine FUSE tool name used in the
+// guest. squashfuse / fuse2fs are in the Alpine community repo; archivemount
+// ships with apptainer (bundled) and is added by the base image — the script
+// is best-effort `apk add` and skips the bind if the tool is unavailable.
+func fuseToolFor(fstype string) string {
+	switch fstype {
+	case "squashfs":
+		return "squashfuse"
+	case "ext3":
+		return "fuse2fs"
+	case "archive":
+		return "archivemount"
+	default:
+		return ""
+	}
 }

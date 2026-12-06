@@ -205,3 +205,107 @@ func TestBuildEngineScriptCwd(t *testing.T) {
 	assert.Contains(t, script, "cd ${HOME:-/} 2>/dev/null || cd /")
 	assert.Contains(t, script, "/srv/work")
 }
+
+func TestFuseBindBlock(t *testing.T) {
+	cases := []struct {
+		name    string
+		b       bindMount
+		tool    string
+		want    []string
+		notWant []string
+	}{
+		{
+			name: "squashfs-offset-sif",
+			b:    bindMount{IsFileBind: true, Src: "/host-bind-1", Dst: "/data", FSType: "squashfs", Offset: 12345, SubPath: "/opt"},
+			tool: "squashfuse",
+			want: []string{
+				"squashfuse -o offset=12345 -f '/host-bind-1' '/binds/host-bind-1'",
+				"mount --bind,ro '/binds/host-bind-1/opt' '/merged/data'",
+			},
+		},
+		{
+			name: "squashfs-standalone",
+			b:    bindMount{IsFileBind: true, Src: "/host-bind-2", Dst: "/sqfs", FSType: "squashfs", Offset: 0, SubPath: "/"},
+			tool: "squashfuse",
+			want: []string{
+				"squashfuse -f '/host-bind-2' '/binds/host-bind-2'",
+				"mount --bind,ro '/binds/host-bind-2' '/merged/sqfs'",
+			},
+			notWant: []string{"-o offset"},
+		},
+		{
+			name: "ext3-rw",
+			b:    bindMount{IsFileBind: true, Src: "/host-bind-3", Dst: "/ext", FSType: "ext3", SubPath: "/"},
+			tool: "fuse2fs",
+			want: []string{
+				"fuse2fs -f '/host-bind-3' '/binds/host-bind-3'",
+				"mount --bind '/binds/host-bind-3' '/merged/ext'",
+			},
+			notWant: []string{"-o ro"},
+		},
+		{
+			name: "ext3-ro",
+			b:    bindMount{IsFileBind: true, Src: "/host-bind-4", Dst: "/extro", FSType: "ext3", RO: true, SubPath: "/"},
+			tool: "fuse2fs",
+			want: []string{
+				"fuse2fs -o ro -f '/host-bind-4' '/binds/host-bind-4'",
+				"mount --bind,ro '/binds/host-bind-4' '/merged/extro'",
+			},
+		},
+		{
+			name: "archive-subtree",
+			b:    bindMount{IsFileBind: true, Src: "/host-bind-5", Dst: "/tar", FSType: "archive", SubPath: "/inputs"},
+			tool: "archivemount",
+			want: []string{
+				"archivemount -o readonly '/host-bind-5' '/binds/host-bind-5'",
+				"mount --bind,ro '/binds/host-bind-5/inputs' '/merged/tar'",
+			},
+		},
+		{
+			name: "plain-dir",
+			b:    bindMount{Src: "/host-bind-6", Dst: "/dir", RO: true},
+			tool: "",
+			want: []string{
+				"mount --bind,ro '/host-bind-6' '/merged/dir'",
+			},
+			notWant: []string{"/binds/", "mountpoint"},
+		},
+		{
+			name: "archive-empty-subpath",
+			b:    bindMount{IsFileBind: true, Src: "/host-bind-7", Dst: "/t2", FSType: "archive"},
+			tool: "archivemount",
+			want: []string{
+				"mount --bind,ro '/binds/host-bind-7' '/merged/t2'",
+			},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var got string
+			if c.tool == "" {
+				got = plainBindCommand(c.b)
+			} else {
+				got = fuseBindBlock(c.b, c.tool)
+			}
+			for _, w := range c.want {
+				assert.Contains(t, got, w)
+			}
+			for _, nw := range c.notWant {
+				assert.NotContains(t, got, nw)
+			}
+		})
+	}
+}
+
+func TestFuseToolFor(t *testing.T) {
+	cases := map[string]string{
+		"squashfs": "squashfuse",
+		"ext3":     "fuse2fs",
+		"archive":  "archivemount",
+		"":         "",
+		"other":    "",
+	}
+	for in, want := range cases {
+		assert.Equal(t, want, fuseToolFor(in), in)
+	}
+}

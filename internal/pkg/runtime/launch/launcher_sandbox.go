@@ -13,7 +13,9 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strconv"
 
+	apptainerImage "github.com/apptainer/apptainer/pkg/image"
 	apptainerConfig "github.com/apptainer/apptainer/pkg/runtime/engine/apptainer/config"
 	"github.com/apptainer/apptainer/pkg/runtime/engine/sandbox"
 	sandboxConfig "github.com/apptainer/apptainer/pkg/runtime/engine/sandbox/config"
@@ -44,18 +46,20 @@ func (l *Launcher) execSandbox(ctx context.Context, image string, args []string,
 	cfg.NoHome = l.cfg.NoHome
 	cfg.Contain = l.cfg.Contain || l.cfg.ContainAll
 
-	// Wire -B/--bind (host directories) into the engine as explicit binds.
-	// The caller's home is handled separately by the engine (apptainer's
-	// model); these are the user-supplied additional binds.
+	// Wire -B/--bind into the engine as explicit binds. The caller's home is
+	// handled separately by the engine (apptainer's model); these are the
+	// user-supplied additional binds. Each source is classified by kind so the
+	// engine picks the mount strategy (plain dir bind, FUSE image, or FUSE
+	// archive).
 	if binds, err := apptainerConfig.ParseBindPath(l.cfg.BindPaths); err != nil {
 		return 1, fmt.Errorf("while parsing bind paths: %w", err)
 	} else {
 		for _, b := range binds {
-			cfg.Bindings = append(cfg.Bindings, sandboxConfig.Binding{
-				Src:      b.Source,
-				Dst:      b.Destination,
-				Readonly: b.Readonly(),
-			})
+			binding, err := classifyBindSource(b)
+			if err != nil {
+				return 1, fmt.Errorf("while classifying bind source %q: %w", b.Source, err)
+			}
+			cfg.Bindings = append(cfg.Bindings, binding)
 		}
 	}
 
@@ -104,6 +108,130 @@ func (l *Launcher) execSandbox(ctx context.Context, image string, args []string,
 // a silent no-op.
 func errSandboxUnsupported(feature string) error {
 	return fmt.Errorf("%s", feature)
+}
+
+// classifyBindSource inspects a parsed bind spec and returns a sandbox binding
+// with the correct kind, sub-path, offset, and filesystem. Directories map to
+// a plain virtiofs dir bind; explicit image-src / archive-src options select
+// the matching FUSE mount; an unqualified file is sniffed.
+func classifyBindSource(b apptainerConfig.BindPath) (sandboxConfig.Binding, error) {
+	dst := b.Destination
+	ro := b.Readonly()
+	src := b.Source
+
+	// An explicit source option takes precedence: it names the in-source path.
+	if imageSrc := b.ImageSrc(); imageSrc != "" {
+		return buildImageBinding(src, dst, imageSrc, b.ID(), ro)
+	}
+	if archiveSrc := b.ArchiveSrc(); archiveSrc != "" {
+		return buildArchiveBinding(src, dst, archiveSrc), nil
+	}
+
+	fi, err := os.Stat(src)
+	if err != nil {
+		// Not stat'able: leave Kind empty (a plain dir bind) so the engine
+		// surfaces a clear error at mount time rather than here.
+		return sandboxConfig.Binding{Src: src, Dst: dst, Readonly: ro}, nil
+	}
+	if fi.IsDir() {
+		return sandboxConfig.Binding{Src: src, Dst: dst, Readonly: ro, Kind: sandboxConfig.BindingKindDir}, nil
+	}
+	// A file without an explicit image-src / archive-src: sniff and classify
+	// so the user still gets the mounted-in-source (mirrors apptainer, which
+	// also binds the whole source).
+	img, err := apptainerImage.Init(src, false, false)
+	if err != nil {
+		return sandboxConfig.Binding{Src: src, Dst: dst, Readonly: ro, Kind: sandboxConfig.BindingKindDir}, nil
+	}
+	defer img.File.Close()
+	switch img.Type {
+	case apptainerImage.SQUASHFS, apptainerImage.EXT3, apptainerImage.SIF:
+		return buildImageBinding(src, dst, "/", "", ro)
+	case apptainerImage.TAR:
+		return buildArchiveBinding(src, dst, "/"), nil
+	default:
+		return sandboxConfig.Binding{Src: src, Dst: dst, Readonly: ro, Kind: sandboxConfig.BindingKindDir}, nil
+	}
+}
+
+// buildImageBinding reads an image source (SIF, standalone squashfs, or ext3)
+// and returns an image-src binding carrying the first data partition's offset,
+// filesystem, and the requested in-image sub-path. When id is non-empty and
+// the image is a SIF (or any multi-partition image with descriptor IDs), the
+// partition whose ID matches is selected (mirrors apptainer's `id=` option).
+func buildImageBinding(src, dst, subPath, id string, ro bool) (sandboxConfig.Binding, error) {
+	img, err := apptainerImage.Init(src, false, false)
+	if err != nil {
+		return sandboxConfig.Binding{}, fmt.Errorf("while reading image %s: %w", src, err)
+	}
+	defer img.File.Close()
+
+	parts, err := img.GetDataPartitions()
+	if err != nil || len(parts) == 0 {
+		return sandboxConfig.Binding{}, fmt.Errorf("no data partition in %s (image-src requires a partitioned image)", src)
+	}
+	part := selectDataPartition(parts, id)
+	var fstype string
+	switch part.Type {
+	case apptainerImage.SQUASHFS:
+		fstype = "squashfs"
+	case apptainerImage.EXT3:
+		fstype = "ext3"
+	default:
+		return sandboxConfig.Binding{}, fmt.Errorf("unsupported image partition type %d in %s", part.Type, src)
+	}
+
+	return sandboxConfig.Binding{
+		Src:      src,
+		Dst:      dst,
+		Readonly: ro,
+		Kind:     sandboxConfig.BindingKindImage,
+		SubPath:  ensureLeadingSlash(subPath),
+		Offset:   part.Offset,
+		Fstype:   fstype,
+	}, nil
+}
+
+// selectDataPartition returns the data partition to mount: the one whose
+// descriptor ID matches id (when id is set and present), else the first.
+func selectDataPartition(parts []apptainerImage.Section, id string) apptainerImage.Section {
+	if id == "" {
+		return parts[0]
+	}
+	idd, err := strconv.ParseUint(id, 10, 32)
+	if err != nil {
+		return parts[0]
+	}
+	for _, p := range parts {
+		if p.ID == uint32(idd) {
+			return p
+		}
+	}
+	return parts[0]
+}
+
+// buildArchiveBinding returns an archive-src binding for a tar (compressed or
+// not) source. Archive mounts are always read-only, matching apptainer.
+func buildArchiveBinding(src, dst, subPath string) sandboxConfig.Binding {
+	return sandboxConfig.Binding{
+		Src:      src,
+		Dst:      dst,
+		Readonly: true,
+		Kind:     sandboxConfig.BindingKindArchive,
+		SubPath:  ensureLeadingSlash(subPath),
+		Fstype:   "archive",
+	}
+}
+
+// ensureLeadingSlash returns path with a leading "/" prepended when absent.
+func ensureLeadingSlash(p string) string {
+	if p == "" {
+		return "/"
+	}
+	if len(p) > 0 && p[0] == '/' {
+		return p
+	}
+	return "/" + p
 }
 
 // sandboxCPUs returns the configured sandbox vCPU count, using the engine

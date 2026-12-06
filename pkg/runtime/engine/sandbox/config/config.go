@@ -88,8 +88,9 @@ type Config struct {
 	// Contain starts the container with a minimal environment, including an
 	// empty home (/tmp) (--contain / --containall behavior).
 	Contain bool
-	// Bindings are explicit host→guest directory binds (from -B/--bind), each
-	// virtiofs-bound into the guest and bind-mounted into the merged root.
+	// Bindings are explicit host→guest binds (from -B/--bind), each delivered
+	// into the guest and bind-mounted into the merged root. See Binding for
+	// the supported source kinds (dir, image-src, archive-src).
 	Bindings []Binding
 
 	// Quiet suppresses sandbox-level log output.
@@ -100,16 +101,49 @@ type Config struct {
 	RunscriptTimeout time.Duration
 }
 
-// Binding describes an explicit host→guest directory bind (a -B/--bind
-// entry). It covers plain directories (virtiofs bind, Phase 4). Image and
-// archive source binds (`image-src=` / `archive-src=`) are a later phase.
+// BindingKind selects how a bind source is materialised in the guest.
+type BindingKind string
+
+// Bind source kinds. The plain-dir kind is virtiofs-bound directly (Phase 4);
+// the image-src and archive-src kinds are virtiofs file-binds that the in-guest
+// engine FUSE-mounts (squashfuse / fuse2fs / a FUSE archiver) before the
+// sub-path is bind-mounted into the merged root (Phase 5).
+const (
+	// BindingKindDir is a plain host directory bind.
+	BindingKindDir BindingKind = "dir"
+	// BindingKindImage is an image file bind (`image-src=`): a SIF data
+	// partition or a standalone squashfs/ext3 file.
+	BindingKindImage BindingKind = "image-src"
+	// BindingKindArchive is an archive file bind (`archive-src=`): a tar or
+	// compressed tar archive.
+	BindingKindArchive BindingKind = "archive-src"
+)
+
+// Binding describes one explicit host→guest bind (a -B/--bind entry). The
+// launcher classifies each source and sets Kind; the engine then chooses the
+// mount strategy (virtiofs dir bind, or a FUSE image/archive mount).
 type Binding struct {
-	// Src is the host directory to bind.
+	// Src is the host source: a directory (dir kind) or a file (image /
+	// archive kind).
 	Src string
-	// Dst is the destination path under the guest merge root.
+	// Dst is the destination path under the guest merged root.
 	Dst string
 	// Readonly mounts the bind read-only into the guest.
 	Readonly bool
+	// Kind selects the materialisation strategy (dir / image-src /
+	// archive-src). Empty is treated as a plain dir bind.
+	Kind BindingKind
+	// SubPath is the path inside an image/archive source to mount (dir kind:
+	// empty; image/archive: the requested `image-src=`/`archive-src=` value,
+	// defaulting to "/").
+	SubPath string
+	// Offset is the byte offset of the image data partition's superblock
+	// within the source file (squashfuse -o offset=N / fuse2fs -o offset=N).
+	// Non-zero for SIF data partitions, 0 for standalone images.
+	Offset uint64
+	// Fstype is the image partition filesystem ("squashfs" or "ext3") for the
+	// in-guest FUSE tool selection, or "archive" for an archive bind.
+	Fstype string
 }
 
 // GuestUser is the identity a guest command runs as.

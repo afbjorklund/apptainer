@@ -127,9 +127,20 @@ func Exec(ctx context.Context, cfg *config.Config) (int, error) {
 			})
 		}
 	}
+	// -B/--bind: plain dir binds use the virtiofs dir; image-src / archive-src
+	// binds virtiofs-bind the host file (the engine FUSE-mounts it in-guest
+	// over a deterministic mountpoint).
 	for i, b := range cfg.Bindings {
 		src := fmt.Sprintf("/host-bind-%d", i)
-		binds = append(binds, bindMount{Src: src, Dst: b.Dst, RO: b.Readonly})
+		binds = append(binds, bindMount{
+			IsFileBind: b.Fstype != "",
+			Src:        src,
+			Dst:        b.Dst,
+			RO:         b.Readonly,
+			FSType:     b.Fstype,
+			Offset:     b.Offset,
+			SubPath:    b.SubPath,
+		})
 		mounts[src] = msb.Mount.Bind(b.Src, msb.MountOptions{
 			Readonly: b.Readonly,
 			Owner:    owner,
