@@ -13,7 +13,9 @@ package sandbox
 
 import (
 	"testing"
+	"time"
 
+	"github.com/apptainer/apptainer/pkg/runtime/engine/sandbox/config"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -46,4 +48,39 @@ func TestActionShellString(t *testing.T) {
 	})
 	want := `cd / && exec '/.singularity.d/actions/run' '--flag' 'value with space' `
 	assert.Equal(t, want, got)
+}
+
+func TestSandboxInstanceName(t *testing.T) {
+	assert.Equal(t, "apptainer-sbx-instance-alpha", sandboxInstanceName("alpha"))
+	assert.Equal(t, "apptainer-sbx-instance-a.b-c", sandboxInstanceName("a.b-c"))
+}
+
+func TestSandboxNameFor(t *testing.T) {
+	// One-shot: time-derived unique name under the one-shot root.
+	one := sandboxNameFor(&config.Config{})
+	assert.Contains(t, one, "apptainer-sandbox-")
+	assert.NotEqual(t, "apptainer-sandbox-", one)
+
+	// Instance: deterministic name derived from the instance name.
+	inst := sandboxNameFor(&config.Config{Instance: true, InstanceName: "alpha"})
+	assert.Equal(t, sandboxInstanceName("alpha"), inst)
+
+	// Instance without a name falls back to the one-shot naming.
+	noName := sandboxNameFor(&config.Config{Instance: true})
+	assert.Contains(t, noName, "apptainer-sandbox-")
+}
+
+func TestConfigSandboxFieldsRoundTrip(t *testing.T) {
+	c := config.NewConfig()
+	c.Quiet = true
+	c.Instance = true
+	c.InstanceName = "alpha"
+	c.RunscriptTimeout = 42 * time.Second
+	c.Labels = map[string]string{"k": "v"}
+
+	assert.True(t, c.Quiet)
+	assert.True(t, c.Instance)
+	assert.Equal(t, "alpha", c.InstanceName)
+	assert.Equal(t, 42*time.Second, c.RunscriptTimeout)
+	assert.Equal(t, map[string]string{"k": "v"}, c.Labels)
 }

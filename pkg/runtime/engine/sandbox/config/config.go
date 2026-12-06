@@ -97,7 +97,12 @@ type Config struct {
 	Quiet bool
 	// Instance runs the sandbox detached, persisting it for later exec/stop.
 	Instance bool
-	// RunscriptTimeout bounds the lifetime of the in-guest command.
+	// InstanceName is the apptainer instance name the sandbox is registered
+	// under (non-empty only in instance mode). It drives the deterministic
+	// sandbox name the engine re-attaches to.
+	InstanceName string
+	// RunscriptTimeout bounds the lifetime of the in-guest command. Zero
+	// means the engine's default bounded launch is used.
 	RunscriptTimeout time.Duration
 }
 

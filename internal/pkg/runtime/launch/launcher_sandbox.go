@@ -14,7 +14,10 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
+	"time"
 
+	"github.com/apptainer/apptainer/internal/pkg/instance"
 	apptainerImage "github.com/apptainer/apptainer/pkg/image"
 	apptainerConfig "github.com/apptainer/apptainer/pkg/runtime/engine/apptainer/config"
 	"github.com/apptainer/apptainer/pkg/runtime/engine/sandbox"
@@ -45,6 +48,30 @@ func (l *Launcher) execSandbox(ctx context.Context, image string, args []string,
 	cfg.NetworkPublic = true // only needed to (transiently) apk-add tooling in the base image
 	cfg.NoHome = l.cfg.NoHome
 	cfg.Contain = l.cfg.Contain || l.cfg.ContainAll
+	cfg.Quiet = l.cfg.SandboxQuiet
+	cfg.Labels = parseSandboxLabels(l.cfg.SandboxLabels)
+
+	// --runscript-timeout bounds the in-guest action (guest-side kill) and
+	// the sandbox's total runtime (host-side drain).
+	if l.cfg.RunscriptTimeout != "" {
+		d, err := parseRunscriptTimeout(l.cfg.RunscriptTimeout)
+		if err != nil {
+			return 1, err
+		}
+		cfg.RunscriptTimeout = d
+	}
+
+	// Instance mode: launch detached under a deterministic, re-attachable
+	// sandbox name derived from the instance name. The engine keeps the
+	// sandbox alive after this process exits; `apptainer instance stop`
+	// tears it down.
+	cfg.Instance = instanceName != ""
+	if instanceName != "" {
+		if err := instance.CheckName(instanceName); err != nil {
+			return 1, err
+		}
+		cfg.InstanceName = instanceName
+	}
 
 	// Wire -B/--bind into the engine as explicit binds. The caller's home is
 	// handled separately by the engine (apptainer's model); these are the
@@ -108,6 +135,35 @@ func (l *Launcher) execSandbox(ctx context.Context, image string, args []string,
 // a silent no-op.
 func errSandboxUnsupported(feature string) error {
 	return fmt.Errorf("%s", feature)
+}
+
+// parseRunscriptTimeout parses a --runscript-timeout into a positive
+// duration, returning a clear error for an invalid or non-positive value.
+func parseRunscriptTimeout(s string) (time.Duration, error) {
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		return 0, fmt.Errorf("invalid --runscript-timeout %q: %w", s, err)
+	}
+	if d <= 0 {
+		return 0, fmt.Errorf("--runscript-timeout must be a positive duration, got %q", s)
+	}
+	return d, nil
+}
+
+// parseSandboxLabels turns a set of --sandbox-label KEY=VAL strings into a
+// map. Entries without a "=" are ignored with a debug log so a malformed flag
+// does not abort the launch.
+func parseSandboxLabels(labels []string) map[string]string {
+	out := make(map[string]string, len(labels))
+	for _, kv := range labels {
+		eq := strings.IndexByte(kv, '=')
+		if eq <= 0 {
+			sylog.Debugf("ignoring malformed --sandbox-label %q (want KEY=VAL)", kv)
+			continue
+		}
+		out[kv[:eq]] = kv[eq+1:]
+	}
+	return out
 }
 
 // classifyBindSource inspects a parsed bind spec and returns a sandbox binding

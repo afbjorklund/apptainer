@@ -386,6 +386,8 @@ func launchContainer(cmd *cobra.Command, image string, args []string, instanceNa
 		launch.OptSandboxCPUs(sandboxCPUs),
 		launch.OptSandboxMemMiB(sandboxMemMiB),
 		launch.OptSandboxUpperMiB(sandboxRootMiB),
+		launch.OptSandboxQuiet(sandboxQuiet),
+		launch.OptSandboxLabels(sandboxLabels),
 	}
 
 	l, err := launch.NewLauncher(opts...)

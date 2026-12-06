@@ -15,8 +15,11 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/apptainer/apptainer/pkg/runtime/engine/sandbox/config"
@@ -25,12 +28,14 @@ import (
 	"golang.org/x/term"
 )
 
-// execTimeout bounds the in-guest action so a wedged guest cannot hang the
-// host. It is applied to the exec handshake and as the guest-side kill.
-const execTimeout = 10 * time.Minute
+// defaultActionTimeout bounds the in-guest action when no runscript timeout
+// is configured. It is applied to the exec handshake, as the guest-side
+// kill, and as the sandbox's total-runtime cap.
+const defaultActionTimeout = 10 * time.Minute
 
 // sandboxNameRoot is the leading token of the microsandbox name; a monotonic
-// suffix is appended at launch time to keep names unique across runs.
+// suffix is appended for one-shot runs to keep names unique, and the instance
+// name is used verbatim for instance runs so the sandbox is re-attachable.
 const sandboxNameRoot = "apptainer-sandbox"
 
 // hostHomeGuestPath is the guest path the caller's host home is virtiofs-bound
@@ -96,7 +101,19 @@ func Exec(ctx context.Context, cfg *config.Config) (int, error) {
 		labels[k] = v
 	}
 
-	name := sandboxNameRoot + "-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	// One-shot launches get a unique name; instance mode uses the
+	// deterministic name derived from the instance so the sandbox is
+	// re-attachable by `instance stop`.
+	name := sandboxNameFor(cfg)
+
+	// The in-guest action is bounded by the configured runscript timeout,
+	// falling back to the engine default. The same bound caps the sandbox's
+	// total runtime (host-side drain), so a wedged guest cannot outlive the
+	// deadline on either side.
+	actionTimeout := cfg.RunscriptTimeout
+	if actionTimeout <= 0 {
+		actionTimeout = defaultActionTimeout
+	}
 
 	// The initial working directory is the host cwd when the guest has it
 	// (after bind mounts); the in-guest script falls back to the caller's
@@ -160,10 +177,10 @@ func Exec(ctx context.Context, cfg *config.Config) (int, error) {
 	// (non-TTY) paths. TTY + stdin pipe are added only on the streaming path
 	// (the blocking sb.Exec rejects a stdin pipe, see exec.go).
 	execOpts := []msb.ExecOption{
-		msb.WithExecTimeout(execTimeout),
+		msb.WithExecTimeout(actionTimeout),
 	}
 	streamOpts := []msb.ExecOption{
-		msb.WithExecTimeout(execTimeout),
+		msb.WithExecTimeout(actionTimeout),
 		msb.WithExecTTY(true),
 		msb.WithExecStdinPipe(),
 	}
@@ -187,25 +204,64 @@ func Exec(ctx context.Context, cfg *config.Config) (int, error) {
 	if cfg.Quiet {
 		sandboxOpts = append(sandboxOpts, msb.WithQuietLogs())
 	}
+	if cfg.Instance {
+		// Instance mode: boot detached under the deterministic name and do not
+		// auto-clean the resources, so the instance persists after this process
+		// exits (until it is stopped). Treat a pre-existing sandbox of the same
+		// name as a re-attach rather than an error. A per-action
+		// WithExecTimeout still bounds the boot start/run action, but the
+		// sandbox's total runtime is left unbounded (no WithMaxDuration) so it
+		// does not self-destroy mid-session.
+		sandboxOpts = append(sandboxOpts,
+			msb.WithDetached(),
+			msb.WithEphemeral(false),
+		)
+	} else {
+		// One-shot mode: cap the sandbox's total runtime (host-side drain) as
+		// a backstop against a wedged guest outliving its exec.
+		sandboxOpts = append(sandboxOpts, msb.WithMaxDuration(actionTimeout))
+	}
 
 	if _, err := msb.EnsureRuntime(ctx, msb.RuntimeConfig{}, msb.InstallOptions{}); err != nil {
 		return 1, fmt.Errorf("while ensuring the microsandbox runtime is available: %w", err)
 	}
 
-	sb, err := msb.CreateSandbox(ctx, name, sandboxOpts...)
-	if err != nil {
+	var sb *msb.Sandbox
+	var createErr error
+	if cfg.Instance {
+		sb, createErr = msb.ConnectOrCreateSandbox(ctx, name, sandboxOpts...)
+	} else {
+		sb, createErr = msb.CreateSandbox(ctx, name, sandboxOpts...)
+	}
+	if createErr != nil {
 		// Best-effort cleanup of a half-created sandbox; no in-flight context.
 		_ = msb.RemoveSandbox(context.Background(), name) //nolint:contextcheck
-		return 1, fmt.Errorf("while creating the microsandbox: %w", err)
+		return 1, fmt.Errorf("while creating the microsandbox: %w", createErr)
 	}
-	defer teardownSandbox(name, sb)
+	// Non-instance sandboxes are torn down (stop+close+remove) on return. An
+	// instance sandbox is detached and must outlive this process, so only its
+	// handle is released here (the VM keeps running for later stop/join).
+	if cfg.Instance {
+		defer func() { _ = sb.Close() }()
+	} else {
+		defer teardownSandbox(name, sb)
+	}
 
-	sylog.Debugf("launching sandbox %q: base=%s image=%s offset=%d cpus=%d mem=%dMiB upper=%dMiB caller=%d:%d(%s)",
+	sylog.Debugf("launching sandbox %q: base=%s image=%s offset=%d cpus=%d mem=%dMiB upper=%dMiB instance=%v caller=%d:%d(%s)",
 		name, baseImage, cfg.Image, offset, cpus, memMiB, upperMiB,
-		caller.UID, caller.GID, caller.Name)
+		cfg.Instance, caller.UID, caller.GID, caller.Name)
 
-	execCtx, cancel := context.WithTimeout(ctx, execTimeout)
+	execCtx, cancel := context.WithTimeout(ctx, actionTimeout)
 	defer cancel()
+
+	// Act on terminator signals immediately so `kill`ing the apptainer
+	// process stops the guest: the signal cancels the exec context (unblocking
+	// the in-flight exec) and requests a VM kill. On a TTY, Ctrl-C is already
+	// delivered to the guest through the pty, so SIGINT is not intercepted
+	// locally (only SIGTERM/SIGHUP are); non-TTY SIGINT/SIGTERM/SIGHUP all stop
+	// the VM.
+	stopTermination := watchTermination(sb, onTTY(), cancel)
+	defer stopTermination()
 
 	// Match the container engine: when the host is on a terminal, give the
 	// action a TTY + stdin and stream in real time (this is what keeps the
@@ -344,6 +400,49 @@ func streamGuest(ctx context.Context, handle *msb.ExecHandle) (int, bool) {
 	return exitCode, gotExit
 }
 
+// watchTermination intercepts host terminator signals (SIGTERM, SIGHUP, and
+// SIGINT when not on a TTY) and, on the first one, cancels the in-flight
+// context (unblocking the exec) and requests a VM kill. It returns a
+// function that stops the interception; the caller defers it.
+//
+// A signal is only ever swallowed once the VM is killed, otherwise the Go
+// runtime's default (terminate the process) would be restored before the
+// guest is stopped.
+//
+//nolint:contextcheck // the signal-handler goroutine uses context.Background for a kill-by-signal, deliberately
+func watchTermination(sb *msb.Sandbox, onTTY bool, cancel context.CancelFunc) func() {
+	signals := []os.Signal{syscall.SIGTERM, syscall.SIGHUP}
+	if !onTTY {
+		signals = append(signals, syscall.SIGINT)
+	}
+	ch := make(chan os.Signal, 1)
+	signal.Notify(ch, signals...)
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		sig, ok := <-ch
+		if !ok {
+			return // no signal was intercepted; clean shutdown is handled elsewhere
+		}
+		sylog.Debugf("received %s, stopping the sandbox", sig)
+		// Unblock the in-flight exec/recv loop first, then stop the VM.
+		cancel()
+		ctx, killCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer killCancel()
+		if err := sb.Kill(ctx); err != nil {
+			sylog.Debugf("sandbox kill failed: %v", err)
+		}
+	}()
+
+	return func() {
+		signal.Stop(ch)
+		close(ch)
+		wg.Wait()
+	}
+}
+
 // teardownSandbox stops, closes, and removes the sandbox. Stop drains any
 // running processes; Close releases the handle; RemoveSandbox deletes the
 // on-disk resources. Uses a background context and a 30 s timeout so the
@@ -377,6 +476,23 @@ func writeGuest(w *os.File, data string) {
 		data += "\n"
 	}
 	_, _ = w.WriteString(data)
+}
+
+// sandboxNameFor determines the microsandbox name for this launch. Instance
+// mode uses a deterministic name derived from the instance so the sandbox can
+// be re-attached (e.g. by a later join or stop); one-shot launches use a
+// unique, time-derived name.
+func sandboxNameFor(cfg *config.Config) string {
+	if cfg.Instance && cfg.InstanceName != "" {
+		return sandboxInstanceName(cfg.InstanceName)
+	}
+	return sandboxNameRoot + "-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+}
+
+// sandboxInstanceName builds the deterministic microsandbox name for an
+// instance, distinct from the one-shot "apptainer-sandbox-*" namespace.
+func sandboxInstanceName(instanceName string) string {
+	return "apptainer-sbx-instance-" + instanceName
 }
 
 // clampCPUs coerces the requested vCPU count into the 1..255 range that the

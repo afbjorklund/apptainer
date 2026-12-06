@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	apptainerImage "github.com/apptainer/apptainer/pkg/image"
 	apptainerConfig "github.com/apptainer/apptainer/pkg/runtime/engine/apptainer/config"
@@ -31,6 +32,53 @@ func TestEnsureLeadingSlash(t *testing.T) {
 	}
 	for _, c := range cases {
 		assert.Equal(t, c.want, ensureLeadingSlash(c.in), c.in)
+	}
+}
+
+func TestParseSandboxLabels(t *testing.T) {
+	cases := []struct {
+		name string
+		in   []string
+		want map[string]string
+	}{
+		{name: "nil", in: nil, want: map[string]string{}},
+		{name: "empty", in: []string{}, want: map[string]string{}},
+		{name: "one", in: []string{"foo=bar"}, want: map[string]string{"foo": "bar"}},
+		{name: "value-with-equals", in: []string{"k=a=b"}, want: map[string]string{"k": "a=b"}},
+		{name: "empty-value", in: []string{"k="}, want: map[string]string{"k": ""}},
+		{name: "malformed-ignored", in: []string{"noequals", "=val", "ok=1"}, want: map[string]string{"ok": "1"}},
+		{name: "repeatable", in: []string{"a=1", "b=2", "a=3"}, want: map[string]string{"a": "3", "b": "2"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			assert.Equal(t, c.want, parseSandboxLabels(c.in))
+		})
+	}
+}
+
+func TestParseRunscriptTimeout(t *testing.T) {
+	cases := []struct {
+		name    string
+		in      string
+		want    time.Duration
+		wantErr bool
+	}{
+		{name: "seconds", in: "90s", want: 90 * time.Second},
+		{name: "minutes", in: "5m", want: 5 * time.Minute},
+		{name: "zero->err", in: "0s", wantErr: true},
+		{name: "negative->err", in: "-1m", wantErr: true},
+		{name: "invalid->err", in: "ten-minutes", wantErr: true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, err := parseRunscriptTimeout(c.in)
+			if c.wantErr {
+				assert.Error(t, err)
+				return
+			}
+			assert.NoError(t, err)
+			assert.Equal(t, c.want, got)
+		})
 	}
 }
 

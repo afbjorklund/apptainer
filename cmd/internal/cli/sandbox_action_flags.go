@@ -52,3 +52,24 @@ var actionSandboxRootDiskFlag = cmdline.Flag{
 	Usage:        "sandbox writable root disk reservation in MiB (with --sandbox; default 2048)",
 	EnvKeys:      []string{"SANDBOX_ROOTDISK"},
 }
+
+// --sandbox-quiet
+var actionSandboxQuietFlag = cmdline.Flag{
+	ID:           "sandboxQuietFlag",
+	Value:        &sandboxQuiet,
+	DefaultValue: false,
+	Name:         "sandbox-quiet",
+	Usage:        "suppress sandbox-level log output (with --sandbox)",
+	EnvKeys:      []string{"SANDBOX_QUIET"},
+}
+
+// --sandbox-label
+var actionSandboxLabelFlag = cmdline.Flag{
+	ID:           "sandboxLabelFlag",
+	Value:        &sandboxLabels,
+	DefaultValue: cmdline.StringArray{}, // to allow repeating the flag
+	Name:         "sandbox-label",
+	Usage:        "KEY=VAL metadata recorded on the sandbox (with --sandbox; repeatable)",
+	EnvKeys:      []string{"SANDBOX_LABEL"},
+	EnvHandler:   cmdline.EnvAppendValue,
+}

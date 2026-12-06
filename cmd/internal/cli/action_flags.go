@@ -105,6 +105,8 @@ var (
 	sandboxCPUs    int
 	sandboxMemMiB  int
 	sandboxRootMiB int
+	sandboxQuiet   bool
+	sandboxLabels  []string
 )
 
 // --app
@@ -1033,5 +1035,7 @@ func init() {
 		cmdManager.RegisterFlagForCmd(&actionSandboxCPUsFlag, actionsInstanceCmd...)
 		cmdManager.RegisterFlagForCmd(&actionSandboxMemFlag, actionsInstanceCmd...)
 		cmdManager.RegisterFlagForCmd(&actionSandboxRootDiskFlag, actionsInstanceCmd...)
+		cmdManager.RegisterFlagForCmd(&actionSandboxQuietFlag, actionsInstanceCmd...)
+		cmdManager.RegisterFlagForCmd(&actionSandboxLabelFlag, actionsInstanceCmd...)
 	})
 }

@@ -187,6 +187,10 @@ type launchOptions struct {
 	SandboxMemMiB int
 	// SandboxUpperMiB sets the sandbox writable root disk reservation, in mebibytes.
 	SandboxUpperMiB int
+	// SandboxQuiet suppresses sandbox-level log output.
+	SandboxQuiet bool
+	// SandboxLabels are user supplied KEY=VAL metadata recorded on the sandbox.
+	SandboxLabels []string
 }
 
 type Launcher struct {
@@ -724,6 +728,22 @@ func OptSandboxMemMiB(n int) Option {
 func OptSandboxUpperMiB(n int) Option {
 	return func(lo *launchOptions) error {
 		lo.SandboxUpperMiB = n
+		return nil
+	}
+}
+
+// OptSandboxQuiet suppresses sandbox-level log output.
+func OptSandboxQuiet(b bool) Option {
+	return func(lo *launchOptions) error {
+		lo.SandboxQuiet = b
+		return nil
+	}
+}
+
+// OptSandboxLabels records user supplied KEY=VAL metadata on the sandbox.
+func OptSandboxLabels(labels []string) Option {
+	return func(lo *launchOptions) error {
+		lo.SandboxLabels = labels
 		return nil
 	}
 }
