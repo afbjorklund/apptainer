@@ -70,7 +70,7 @@ func TestActionShellString(t *testing.T) {
 		"--flag",
 		"value with space",
 	})
-	want := `cd / && exec '/.singularity.d/actions/run' '--flag' 'value with space' `
+	want := `exec '/.singularity.d/actions/run' '--flag' 'value with space' `
 	assert.Equal(t, want, got)
 }
 

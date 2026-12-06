@@ -56,12 +56,13 @@ func shellSingleQuote(s string) string {
 	return string(b)
 }
 
-// actionShellString builds the in-guest command line that runs cmd from the
-// merged SIF root (cwd "/"). Each argument is single-quoted so it survives
-// sh parsing in `su -c`; `exec` replaces the inner shell so the guest exit
-// code propagates to the engine.
+// actionShellString builds the in-guest command line that runs cmd. The caller
+// (actionInner) has already cd'd to the action's initial working directory, so
+// no cd is issued here. Each argument is single-quoted so it survives sh
+// parsing in `su -c`; `exec` replaces the inner shell so the guest exit code
+// propagates to the engine.
 func actionShellString(cmd []string) string {
-	out := "cd / && exec "
+	out := "exec "
 	for _, a := range cmd {
 		out += shellSingleQuote(a) + " "
 	}
