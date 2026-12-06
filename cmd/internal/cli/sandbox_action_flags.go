@@ -14,13 +14,20 @@ import (
 )
 
 // --sandbox
+//
+// EnvKeys is intentionally empty: the bare "SANDBOX" environment variable is
+// already used by `apptainer build --sandbox` and `apptainer pull --sandbox`
+// (sandbox *image* format). Setting APPTAINER_SANDBOX=1 in the environment
+// would silently redirect the action commands to the microVM engine.
+// A dedicated selector (e.g. APPTAINER_ENGINE) will be added in a future
+// release.
 var actionSandboxFlag = cmdline.Flag{
 	ID:           "sandboxFlag",
 	Value:        &sandbox,
 	DefaultValue: false,
 	Name:         "sandbox",
 	Usage:        "launch the image inside a microVM (uses the microsandbox engine) instead of the default user namespace engine",
-	EnvKeys:      []string{"SANDBOX"},
+	EnvKeys:      []string{},
 }
 
 // --sandbox-cpus

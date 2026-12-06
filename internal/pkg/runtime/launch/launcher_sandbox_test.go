@@ -22,6 +22,26 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestOptSandboxRoundTrip(t *testing.T) {
+	// The Opt* functions are pure closures over launchOptions; apply them to a
+	// zero value and check each field lands where it is supposed to.
+	lo := launchOptions{}
+
+	require.NoError(t, OptSandbox(true)(&lo))
+	require.NoError(t, OptSandboxCPUs(4)(&lo))
+	require.NoError(t, OptSandboxMemMiB(2048)(&lo))
+	require.NoError(t, OptSandboxUpperMiB(4096)(&lo))
+	require.NoError(t, OptSandboxQuiet(true)(&lo))
+	require.NoError(t, OptSandboxLabels([]string{"a=b", "c=d"})(&lo))
+
+	assert.True(t, lo.Sandbox)
+	assert.Equal(t, 4, lo.SandboxCPUs)
+	assert.Equal(t, 2048, lo.SandboxMemMiB)
+	assert.Equal(t, 4096, lo.SandboxUpperMiB)
+	assert.True(t, lo.SandboxQuiet)
+	assert.Equal(t, []string{"a=b", "c=d"}, lo.SandboxLabels)
+}
+
 func TestEnsureLeadingSlash(t *testing.T) {
 	cases := []struct{ in, want string }{
 		{in: "", want: "/"},

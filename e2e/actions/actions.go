@@ -2093,7 +2093,7 @@ func (c actionTests) actionLayerType(t *testing.T) {
 			expectType: "tmpfs",
 		},
 		{
-			name:    "UserSandboxDefault",
+			name:    "UserSandboxDirDefault",
 			profile: e2e.UserProfile,
 			args: []string{
 				sandbox,
@@ -2101,7 +2101,7 @@ func (c actionTests) actionLayerType(t *testing.T) {
 			expectType: "overlay",
 		},
 		{
-			name:    "UserSandboxWithUnderlayOption",
+			name:    "UserSandboxDirWithUnderlayOption",
 			profile: e2e.UserProfile,
 			args: []string{
 				"--underlay",
@@ -2127,7 +2127,7 @@ func (c actionTests) actionLayerType(t *testing.T) {
 			expectType: "tmpfs",
 		},
 		{
-			name:    "UserNamespaceSandboxDefault",
+			name:    "UserNamespaceSandboxDirDefault",
 			profile: e2e.UserNamespaceProfile,
 			args: []string{
 				sandbox,
@@ -2135,7 +2135,7 @@ func (c actionTests) actionLayerType(t *testing.T) {
 			expectType: "overlay",
 		},
 		{
-			name:    "UserNamespaceSandboxWithUnderlayOption",
+			name:    "UserNamespaceSandboxDirWithUnderlayOption",
 			profile: e2e.UserNamespaceProfile,
 			args: []string{
 				"--underlay",
@@ -3445,46 +3445,52 @@ func E2ETests(env e2e.TestEnv) testhelper.Tests {
 		"shell":                        c.actionShell,            // shell interaction
 		"STDPIPE":                      c.STDPipe,                // stdin/stdout pipe
 		"persistent overlay":           c.PersistentOverlay,
-		"action basic profiles":        c.actionBasicProfiles,   // run basic action under different profiles
-		"issue 4488":                   c.issue4488,             // https://github.com/apptainer/singularity/issues/4488
-		"issue 4587":                   c.issue4587,             // https://github.com/apptainer/singularity/issues/4587
-		"issue 4755":                   c.issue4755,             // https://github.com/apptainer/singularity/issues/4755
-		"issue 4768":                   c.issue4768,             // https://github.com/apptainer/singularity/issues/4768
-		"issue 4797":                   c.issue4797,             // https://github.com/apptainer/singularity/issues/4797
-		"issue 4823":                   c.issue4823,             // https://github.com/apptainer/singularity/issues/4823
-		"issue 4836":                   c.issue4836,             // https://github.com/apptainer/singularity/issues/4836
-		"issue 5211":                   c.issue5211,             // https://github.com/apptainer/singularity/issues/5211
-		"issue 5228":                   c.issue5228,             // https://github.com/apptainer/singularity/issues/5228
-		"issue 5271":                   c.issue5271,             // https://github.com/apptainer/singularity/issues/5271
-		"issue 5399":                   c.issue5399,             // https://github.com/apptainer/singularity/issues/5399
-		"issue 5455":                   c.issue5455,             // https://github.com/apptainer/singularity/issues/5455
-		"issue 5465":                   c.issue5465,             // https://github.com/apptainer/singularity/issues/5465
-		"issue 5599":                   c.issue5599,             // https://github.com/apptainer/singularity/issues/5599
-		"issue 5631":                   c.issue5631,             // https://github.com/apptainer/singularity/issues/5631
-		"issue 5690":                   c.issue5690,             // https://github.com/apptainer/singularity/issues/5690
-		"issue 6165":                   c.issue6165,             // https://github.com/apptainer/singularity/issues/6165
-		"issue 619":                    c.issue619,              // https://github.com/apptainer/apptainer/issues/619
-		"issue 3501":                   c.issue3501,             // https://github.com/apptainer/apptainer/issues/3501
-		"issue 3502":                   c.issue3502,             // https://github.com/apptainer/apptainer/issues/3502
-		"issue 1097":                   c.issue1097,             // https://github.com/apptainer/apptainer/issues/1097
-		"issue 1848":                   c.issue1848,             // https://github.com/apptainer/apptainer/issues/1848
-		"issue 3847":                   c.issue3847,             // https://github.com/apptainer/apptainer/issues/3847
-		"network":                      c.actionNetwork,         // test basic networking
-		"netns-path":                   c.actionNetnsPath,       // test netns joining
-		"binds":                        c.actionBinds,           // test various binds with --bind and --mount
-		"layerType":                    c.actionLayerType,       // verify the various layer types
-		"exit and signals":             c.exitSignals,           // test exit and signals propagation
-		"fuse mount":                   c.fuseMount,             // test fusemount option
-		"bind image":                   c.bindImage,             // test bind image with --bind and --mount
-		"bind archive":                 c.bindArchive,           // test bind archive with --bind and --mount
-		"unsquash":                     c.actionUnsquash,        // test --unsquash
-		"no-mount":                     c.actionNoMount,         // test --no-mount
-		"compat":                       np(c.actionCompat),      // test --compat
-		"umask":                        np(c.actionUmask),       // test umask propagation
-		"invalidRemote":                np(c.invalidRemote),     // GHSA-5mv9-q7fq-9394
-		"fakeroot home":                c.actionFakerootHome,    // test home dir in fakeroot
-		"relWorkdirScratch":            np(c.relWorkdirScratch), // test relative --workdir with --scratch
-		"issue 1868":                   c.issue1868,             // https://github.com/apptainer/apptainer/issues/1868
-		"auth":                         np(c.actionAuth),        // tests action cmds w/authenticated pulls from OCI registries
+		"action basic profiles":        c.actionBasicProfiles,     // run basic action under different profiles
+		"issue 4488":                   c.issue4488,               // https://github.com/apptainer/singularity/issues/4488
+		"issue 4587":                   c.issue4587,               // https://github.com/apptainer/singularity/issues/4587
+		"issue 4755":                   c.issue4755,               // https://github.com/apptainer/singularity/issues/4755
+		"issue 4768":                   c.issue4768,               // https://github.com/apptainer/singularity/issues/4768
+		"issue 4797":                   c.issue4797,               // https://github.com/apptainer/singularity/issues/4797
+		"issue 4823":                   c.issue4823,               // https://github.com/apptainer/singularity/issues/4823
+		"issue 4836":                   c.issue4836,               // https://github.com/apptainer/singularity/issues/4836
+		"issue 5211":                   c.issue5211,               // https://github.com/apptainer/singularity/issues/5211
+		"issue 5228":                   c.issue5228,               // https://github.com/apptainer/singularity/issues/5228
+		"issue 5271":                   c.issue5271,               // https://github.com/apptainer/singularity/issues/5271
+		"issue 5399":                   c.issue5399,               // https://github.com/apptainer/singularity/issues/5399
+		"issue 5455":                   c.issue5455,               // https://github.com/apptainer/singularity/issues/5455
+		"issue 5465":                   c.issue5465,               // https://github.com/apptainer/singularity/issues/5465
+		"issue 5599":                   c.issue5599,               // https://github.com/apptainer/singularity/issues/5599
+		"issue 5631":                   c.issue5631,               // https://github.com/apptainer/singularity/issues/5631
+		"issue 5690":                   c.issue5690,               // https://github.com/apptainer/singularity/issues/5690
+		"issue 6165":                   c.issue6165,               // https://github.com/apptainer/singularity/issues/6165
+		"issue 619":                    c.issue619,                // https://github.com/apptainer/apptainer/issues/619
+		"issue 3501":                   c.issue3501,               // https://github.com/apptainer/apptainer/issues/3501
+		"issue 3502":                   c.issue3502,               // https://github.com/apptainer/apptainer/issues/3502
+		"issue 1097":                   c.issue1097,               // https://github.com/apptainer/apptainer/issues/1097
+		"issue 1848":                   c.issue1848,               // https://github.com/apptainer/apptainer/issues/1848
+		"issue 3847":                   c.issue3847,               // https://github.com/apptainer/apptainer/issues/3847
+		"network":                      c.actionNetwork,           // test basic networking
+		"netns-path":                   c.actionNetnsPath,         // test netns joining
+		"binds":                        c.actionBinds,             // test various binds with --bind and --mount
+		"layerType":                    c.actionLayerType,         // verify the various layer types
+		"exit and signals":             c.exitSignals,             // test exit and signals propagation
+		"fuse mount":                   c.fuseMount,               // test fusemount option
+		"bind image":                   c.bindImage,               // test bind image with --bind and --mount
+		"bind archive":                 c.bindArchive,             // test bind archive with --bind and --mount
+		"unsquash":                     c.actionUnsquash,          // test --unsquash
+		"no-mount":                     c.actionNoMount,           // test --no-mount
+		"compat":                       np(c.actionCompat),        // test --compat
+		"umask":                        np(c.actionUmask),         // test umask propagation
+		"invalidRemote":                np(c.invalidRemote),       // GHSA-5mv9-q7fq-9394
+		"fakeroot home":                c.actionFakerootHome,      // test home dir in fakeroot
+		"relWorkdirScratch":            np(c.relWorkdirScratch),   // test relative --workdir with --scratch
+		"issue 1868":                   c.issue1868,               // https://github.com/apptainer/apptainer/issues/1868
+		"auth":                         np(c.actionAuth),          // tests action cmds w/authenticated pulls from OCI registries
+		"sandbox exec":                 c.sandboxExec,             // microVM engine: exec basics
+		"sandbox user":                 c.sandboxUser,             // microVM engine: caller uid mirrored
+		"sandbox cpus":                 c.sandboxCPUs,             // microVM engine: --sandbox-cpus honored
+		"sandbox unsupported flags":    c.sandboxUnsupportedFlags, // microVM engine: unsupported flags fail cleanly
+		"sandbox run":                  c.sandboxRun,              // microVM engine: custom %runscript
+		"sandbox test":                 c.sandboxTestAction,       // microVM engine: %test action
 	}
 }

@@ -12,12 +12,36 @@
 package sandbox
 
 import (
+	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
 	"github.com/apptainer/apptainer/pkg/runtime/engine/sandbox/config"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
+
+// TestResolveSquashfsOffset verifies the SIF rootfs partition offset lookup.
+// The committed busybox test SIFs carry a squashfs rootfs, so the offset must
+// resolve to a positive value; a non-SIF file must fail.
+func TestResolveSquashfsOffset(t *testing.T) {
+	sif := filepath.Join("..", "..", "..", "..", "e2e", "testdata", "busybox_"+runtime.GOARCH+".sif")
+	if _, err := os.Stat(sif); err != nil {
+		t.Skipf("test SIF %q not present: %v", sif, err)
+	}
+	offset, err := resolveSquashfsOffset(sif)
+	require.NoError(t, err, "expected a squashfs rootfs in the committed test SIF")
+	assert.Greater(t, offset, uint64(0), "squashfs partition offset must be non-zero")
+
+	// A plain file is not a SIF with a squashfs rootfs: must error.
+	dir := t.TempDir()
+	fn := filepath.Join(dir, "not-a-sif")
+	require.NoError(t, os.WriteFile(fn, []byte("definitely not a sif\n"), 0o600))
+	_, err = resolveSquashfsOffset(fn)
+	assert.Error(t, err)
+}
 
 // shellSingleQuote wraps a string in single quotes, escaping embedded quotes.
 func TestShellSingleQuote(t *testing.T) {
