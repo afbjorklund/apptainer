@@ -191,15 +191,17 @@ func buildEngineScript(p engineScriptParams) string {
 			shellSingleQuote(shellInner) + ` "$USER_SHELL"`
 
 	// run / exec / test: run the actual command (the action script) as the
-	// caller. Matches the container engine's action_script.sh, which sets
-	// PS1="Apptainer> " (only if not already set) and pins it through
-	// PROMPT_COMMAND before dispatching to the action, so any shell the
-	// action starts (e.g. `run`/`exec` shelling out) keeps that prompt.
+	// caller. Set PS1="Apptainer> " and pin it through PROMPT_COMMAND before
+	// dispatching, so any shell the action starts (e.g. `run` shelling out)
+	// keeps that prompt. The guest's PS1 can only come from busybox's
+	// built-in default (the image's 99-base.sh "Apptainer> " fallback only
+	// fires when PS1 is empty, and busybox ash always ships one), so it is
+	// set unconditionally rather than conditionally.
 	actionInner :=
 		"cd " + q(cwdTarget) +
 			` 2>/dev/null || cd ${HOME:-/} 2>/dev/null || cd /; ` +
 			apptainerEnv + `; ` +
-			`if [ -z "${PS1:-}" ]; then export PS1="Apptainer> "; fi; ` +
+			`export PS1="Apptainer> "; ` +
 			promptPin + "; " +
 			actionShellString(p.Action)
 	actionTail :=
