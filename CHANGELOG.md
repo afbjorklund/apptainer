@@ -9,6 +9,26 @@ For older changes see the [archived Singularity change log](https://github.com/a
 
 Changes since 1.6.x
 
+- Add a `--sandbox` engine (experimental; opt-in build tag, see below) that
+  launches a SIF image inside an isolated microVM via the
+  [microsandbox](https://github.com/superradcompany/microsandbox) runtime
+  (libkrun + the `msb` CLI), alongside the existing user-namespace engine.
+  It is selected with `apptainer {run,exec,shell,test} --sandbox <sif>
+  [args]`. The SIF's squashfs rootfs is mounted read-only in the guest and
+  composed with a writable upper so the container is writable; the caller's
+  host identity is mirrored (the host `/etc/passwd` is the source of truth,
+  never the image's, and never root by default); `-B`/`--bind` (plain
+  directories, SIF data partitions, standalone squashfs/ext3 images, and tar
+  archives) and the caller's home are shared into the guest. New flags
+  `--sandbox-cpus` (default 1), `--sandbox-mem` (default 1024 MiB),
+  `--sandbox-rootdisk` (default 2048 MiB), `--sandbox-quiet`, and a repeatable
+  `--sandbox-label KEY=VAL`. `--runscript-timeout` bounds the in-guest action
+  and the sandbox's total runtime. Host `SIGINT`/`SIGTERM`/`SIGHUP` stop the
+  microVM, and Ctrl-C reaches a TTY shell. Instance mode is best-effort
+  (start-only; `instance stop` integration for microVM instances is a
+  follow-up). This engine is built only when the `sandbox_engine` build tag is
+  set (it is enabled by default in this branch's non-setuid builds) and adds a
+  dependency on the microsandbox Go SDK.
 - Support administrator drop-ins in `/etc/apptainer/conf.d/*.conf`. Apptainer
   reads them in filename order after `apptainer.conf`. The last file that
   sets a directive supplies all its values. An empty assignment clears
