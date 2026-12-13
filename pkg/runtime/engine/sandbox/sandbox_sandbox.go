@@ -176,13 +176,27 @@ func Exec(ctx context.Context, cfg *config.Config) (int, error) {
 	// execOpts that are safe in both the streaming (TTY) and blocking
 	// (non-TTY) paths. TTY + stdin pipe are added only on the streaming path
 	// (the blocking sb.Exec rejects a stdin pipe, see exec.go).
+	//
+	// APPTAINER_SANDBOX_DEBUG, when set on the host, is forwarded into the
+	// guest exec so the in-guest script emits an identity/PAM diagnostic
+	// (passwd/shadow rows, su binary, PAM stack) before the final `su`.
+	var execEnv map[string]string
+	if v := os.Getenv("APPTAINER_SANDBOX_DEBUG"); v != "" {
+		execEnv = map[string]string{"APPTAINER_SANDBOX_DEBUG": v}
+	}
 	execOpts := []msb.ExecOption{
 		msb.WithExecTimeout(actionTimeout),
+	}
+	if execEnv != nil {
+		execOpts = append(execOpts, msb.WithExecEnv(execEnv))
 	}
 	streamOpts := []msb.ExecOption{
 		msb.WithExecTimeout(actionTimeout),
 		msb.WithExecTTY(true),
 		msb.WithExecStdinPipe(),
+	}
+	if execEnv != nil {
+		streamOpts = append(streamOpts, msb.WithExecEnv(execEnv))
 	}
 
 	sandboxOpts := []msb.SandboxOption{

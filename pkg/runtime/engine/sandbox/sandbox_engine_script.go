@@ -230,6 +230,34 @@ fi`
 		tail = shellTail
 	}
 
+	// Debug hook (host-gated via the APPTAINER_SANDBOX_DEBUG env var, passed
+	// into the guest exec with WithExecEnv): dump the caller's identity rows,
+	// the shadow file's stat, the image's `su` binary, and the image's PAM
+	// stack to stderr right before the final `su`. The `su` being diagnosed
+	// is the image's (run inside `chroot /merged`), so inspect it there, not
+	// the VM's (Alpine) su. A no-op on normal runs.
+	const debugHook = `if [ -n "${APPTAINER_SANDBOX_DEBUG:-}" ]; then
+  {
+    echo "=== apptainer-sandbox debug: caller=$CALLER_NAME uid=$CALLER_UID gid=$CALLER_GID shell=$CALLER_SHELL home=$CALLER_HOME"
+    echo "=== /merged/etc/passwd row for $CALLER_NAME:"
+    grep "^$CALLER_NAME:" /merged/etc/passwd 2>/dev/null || echo "(no row)"
+    echo "=== /merged/etc/group row for gid $CALLER_GID:"
+    awk -F: -v g="$CALLER_GID" '$3==g' /merged/etc/group 2>/dev/null || echo "(no row)"
+    echo "=== /merged/etc/shadow row for $CALLER_NAME:"
+    grep "^$CALLER_NAME:" /merged/etc/shadow 2>/dev/null || echo "(no row or no file)"
+    echo "=== /merged/etc/shadow stat:"
+    ls -l /merged/etc/shadow 2>&1 || echo "(missing)"
+    echo "=== image su binary (inside chroot /merged):"
+    chroot /merged sh -c 's=$(command -v su 2>/dev/null); echo "su=$s"; readlink -f "$s" 2>/dev/null; su --version 2>&1' 2>&1 || echo "(su not found)"
+    echo "=== image /etc/pam.d/su:"
+    cat /merged/etc/pam.d/su 2>&1 || echo "(no /etc/pam.d/su)"
+    echo "=== image /etc/pam.d/common-auth:"
+    sed -e 's/^#/; /' /merged/etc/pam.d/common-auth 2>/dev/null || echo "(no common-auth)"
+    echo "=== image /etc/pam.d/common-session:"
+    sed -e 's/^#/; /' /merged/etc/pam.d/common-session 2>/dev/null || echo "(no common-session)"
+  } >&2
+fi`
+
 	return strings.Join([]string{
 		"set -u",
 		identity,
@@ -271,6 +299,8 @@ fi`
 		homeLine,
 		bindsLine,
 		containLine,
+		"",
+		debugHook,
 		"",
 		"# Run the requested workload as the caller.",
 		tail,
