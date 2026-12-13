@@ -94,7 +94,7 @@ func isShellAction(action []string) bool {
 //
 //  1. squashfuse the SIF squashfs partition over the read-only bind.
 //  2. overlay it (lower) with the runtime's writable ext4 upper.
-//  3. patch the caller's /etc/passwd and /etc/group rows.
+//  3. patch the caller's /etc/passwd, /etc/group, and /etc/shadow rows.
 //  4. bind the caller's host home into the merged root (when provided).
 //  5. chroot into the merged root and su to the caller (shell or action).
 func buildEngineScript(p engineScriptParams) string {
@@ -128,6 +128,24 @@ func buildEngineScript(p engineScriptParams) string {
 	' /merged/etc/group > /tmp/.apptainer_group
 	cmp -s /tmp/.apptainer_group /merged/etc/group || cat /tmp/.apptainer_group > /merged/etc/group || exit 94
 	rm -f /tmp/.apptainer_group`
+
+	// Patch /etc/shadow for the caller's row with an empty (passwordless)
+	// hash. A glibc/PAM image (Debian and friends) `su` requires the target
+	// user to be resolvable in /etc/shadow, so a caller that exists only in
+	// /etc/passwd fails with "su: Authentication failure". busybox `su`
+	// (Alpine) skips the password check for a root-initiated switch, so this
+	// is a no-op there but harmless. Guard on the file's existence: an image
+	// with no shadow file still authenticates a root-initiated su via
+	// pam_rootok, and this must not break it.
+	shadowPatch := `if [ -f /merged/etc/shadow ]; then
+  awk -F: -v OFS=: -v u="$CALLER_NAME" '
+    $1==u { print u, "", 0, 99999, 7, "", "", ""; seen=1; next }
+    { print }
+    END { if (!seen) print u, "", 0, 99999, 7, "", "", "" }
+  ' /merged/etc/shadow > /tmp/.apptainer_shadow
+  cmp -s /tmp/.apptainer_shadow /merged/etc/shadow || cat /tmp/.apptainer_shadow > /merged/etc/shadow || exit 97
+  rm -f /tmp/.apptainer_shadow
+fi`
 
 	// Ensure the caller's home directory exists in the merged root and is
 	// owned by the caller (the shell must land in a real home even under
@@ -245,10 +263,11 @@ func buildEngineScript(p engineScriptParams) string {
 		"# cannot mknod). This must happen as root, before su'ing to the caller.",
 		"mount --bind /dev /merged/dev 2>/dev/null || { mkdir -p /merged/dev && mount --bind /dev /merged/dev; }",
 		"",
-		"# Patch the caller's identity into /etc/passwd and /etc/group",
-		"# (replace-or-append; host identity wins).",
+		"# Patch the caller's identity into /etc/passwd, /etc/group, and",
+		"# /etc/shadow (replace-or-append; host identity wins).",
 		passwdPatch,
 		groupPatch,
+		shadowPatch,
 		homeLine,
 		bindsLine,
 		containLine,
