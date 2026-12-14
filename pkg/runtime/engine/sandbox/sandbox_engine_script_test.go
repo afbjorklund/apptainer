@@ -108,8 +108,12 @@ func TestBuildEngineScriptAction(t *testing.T) {
 	// Action command
 	assert.Contains(t, script, "actions/run")
 	assert.Contains(t, script, "hello")
-	// Exec the action as the caller, in the caller's /bin/sh.
-	assert.Contains(t, script, `su "$CALLER_NAME" -s /bin/sh -c`)
+	// The action runs via the $HELPER setuid binary (chroot + setuid + exec),
+	// not the image's `su`.
+	assert.Contains(t, script, `"$HELPER" /merged 1000 1000`)
+	assert.Contains(t, script, "HELPER=")
+	assert.Contains(t, script, "/bin/sh -c")
+	assert.NotContains(t, script, `chroot /merged su`)
 
 	// No user-selection: the SIF's own user should never be picked.
 	assert.NotContains(t, script, "USER_ROW")
@@ -133,9 +137,10 @@ func TestBuildEngineScriptShell(t *testing.T) {
 	// Resolves the caller's shell from /etc/passwd
 	assert.Contains(t, script, "USER_SHELL=$")
 	assert.Contains(t, script, "/merged/etc/passwd")
-	// su to the caller, starting the caller's shell (passed as $0)
-	assert.Contains(t, script, `exec "$0"`)
+	// The shell is exec'd via the $HELPER setuid binary (not the image's su).
+	assert.Contains(t, script, `"$HELPER" /merged 1000 1000`)
 	assert.Contains(t, script, `"$USER_SHELL"`)
+	assert.NotContains(t, script, `chroot /merged su`)
 	// The shell pins the prompt (PS1) for bash via PROMPT_COMMAND
 	assert.Contains(t, script, "Apptainer> ")
 	assert.Contains(t, script, "PROMPT_COMMAND")
@@ -199,10 +204,11 @@ func TestBuildEngineScriptCwd(t *testing.T) {
 	}
 	script := buildEngineScript(p)
 	// The action starts in the host cwd, falling back to the home then /.
-	// The cwd path is shell-quoted (and re-quoted when the inner command is
-	// passed to su -c), so assert on the unquoted fallback chain and the
-	// presence of the path.
-	assert.Contains(t, script, "cd ${HOME:-/} 2>/dev/null || cd /")
+	// The WORKDIR is set (outside the chroot) to the first existing in-root
+	// path, then passed to the helper.
+	assert.Contains(t, script, "WORKDIR='/srv/work'")
+	assert.Contains(t, script, "[ -d '/merged/srv/work' ] || WORKDIR='/home/dev'")
+	assert.Contains(t, script, "[ -d '/merged/home/dev' ] || WORKDIR=/")
 	assert.Contains(t, script, "/srv/work")
 }
 

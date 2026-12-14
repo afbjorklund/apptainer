@@ -58,6 +58,37 @@ INSTALLFILES += $(offsetpreload_INSTALL)
 ALL += $(offsetpreload)
 
 
+# sandbox-helper
+# A static musl binary that performs the chroot + setuid privilege drop for the
+# sandbox (microVM) engine, so the guest does not depend on the image's own
+# `su`/`setpriv`. Built with musl-gcc when available, falling back to $(CC)
+# (static linking is best-effort; a dynamically linked helper also works in the
+# Alpine base image).
+sandbox_helper := $(BUILDDIR_ABSPATH)/sandbox-helper
+sandbox_helper_SOURCE := $(SOURCEDIR)/cmd/sandbox-helper/helper.c
+MUSL_CC := $(shell command -v musl-gcc 2>/dev/null)
+ifneq ($(MUSL_CC),)
+sandbox_helper_CC := musl-gcc
+sandbox_helper_CFLAGS := -static
+else
+sandbox_helper_CC := $(CC)
+sandbox_helper_CFLAGS :=
+endif
+$(sandbox_helper): $(sandbox_helper_SOURCE)
+	@echo " CC" $@
+	$(V)$(sandbox_helper_CC) $(sandbox_helper_CFLAGS) $(CFLAGS) -O2 -o $@ $(sandbox_helper_SOURCE)
+
+sandbox_helper_INSTALL := $(DESTDIR)$(LIBEXECDIR)/apptainer/bin/sandbox-helper
+$(sandbox_helper_INSTALL): $(sandbox_helper)
+	@echo " INSTALL" $@
+	$(V)umask 0022 && mkdir -p $(@D)
+	$(V)install -m 0755 $(sandbox_helper) $@
+
+CLEANFILES += $(sandbox_helper)
+INSTALLFILES += $(sandbox_helper_INSTALL)
+ALL += $(sandbox_helper)
+
+
 # sessiondir
 sessiondir_INSTALL := $(DESTDIR)$(LOCALSTATEDIR)/apptainer/mnt/session
 $(sessiondir_INSTALL):

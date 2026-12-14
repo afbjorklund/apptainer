@@ -28,7 +28,11 @@ Changes since 1.6.x
   (start-only; `instance stop` integration for microVM instances is a
   follow-up). This engine is built only when the `sandbox_engine` build tag is
   set (it is enabled by default in this branch's non-setuid builds) and adds a
-  dependency on the microsandbox Go SDK.
+  dependency on the microsandbox Go SDK. The caller's identity is applied by a
+  small `sandbox-helper` setuid binary (a static `chroot` + `setgid` + `setuid`
+  + `exec`, installed under `libexec/apptainer/bin`) rather than the image's
+  own `su`/`setpriv`/PAM, so an image need not ship any of those to be run as
+  the caller.
 - Support administrator drop-ins in `/etc/apptainer/conf.d/*.conf`. Apptainer
   reads them in filename order after `apptainer.conf`. The last file that
   sets a directive supplies all its values. An empty assignment clears

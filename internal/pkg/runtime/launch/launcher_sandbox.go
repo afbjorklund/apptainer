@@ -13,10 +13,12 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/apptainer/apptainer/internal/pkg/buildcfg"
 	"github.com/apptainer/apptainer/internal/pkg/instance"
 	apptainerImage "github.com/apptainer/apptainer/pkg/image"
 	apptainerConfig "github.com/apptainer/apptainer/pkg/runtime/engine/apptainer/config"
@@ -46,6 +48,7 @@ func (l *Launcher) execSandbox(ctx context.Context, image string, args []string,
 	cfg.UpperMiB = l.sandboxUpperMiB()
 	cfg.BaseImage = sandboxConfig.DefaultBaseImage
 	cfg.NetworkPublic = true // only needed to (transiently) apk-add tooling in the base image
+	cfg.HelperPath = filepath.Join(buildcfg.LIBEXECDIR, "apptainer", "bin", "sandbox-helper")
 	cfg.NoHome = l.cfg.NoHome
 	cfg.Contain = l.cfg.Contain || l.cfg.ContainAll
 	cfg.Quiet = l.cfg.SandboxQuiet

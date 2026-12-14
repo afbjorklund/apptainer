@@ -82,6 +82,13 @@ type Config struct {
 	// bundles a self-contained image and leaves this off.
 	NetworkPublic bool
 
+	// HelperPath is the host filesystem path of the setuid helper binary
+	// (chroot + setgid + setuid + exec). The engine bind-mounts it into the
+	// microVM as /helper so the engine script can call it. It is resolved on
+	// the host by the launcher; empty means the engine should skip it (fall
+	// back to in-image `su`).
+	HelperPath string
+
 	// NoHome disables mounting the caller's host home into the guest (the
 	// --nohome behavior).
 	NoHome bool

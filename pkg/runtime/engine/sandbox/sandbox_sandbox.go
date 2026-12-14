@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -134,6 +135,30 @@ func Exec(ctx context.Context, cfg *config.Config) (int, error) {
 	mounts := map[string]msb.MountConfig{
 		"/sif.img": msb.Mount.Bind(cfg.Image, msb.MountOptions{Readonly: true}),
 	}
+	// The setuid helper (chroot + setgid + setuid + exec), resolved on the
+	// host by the launcher and bind-mounted read-only into the VM. The engine
+	// script calls it to drop to the caller and run the action, so the SIF
+	// image need not ship a working `su`, `setpriv`, or PAM.
+	//
+	// We bind the helper's *parent directory* (a virtiofs dir mount) rather
+	// than the file itself: a virtiofs single-file bind where the file is the
+	// mountpoint root cannot be executed (the kernel refuses exec of the
+	// mount's root file), but a dir bind with the file inside it works. Host
+	// permissions are mirrored so the host's 0755 is honoured by the guest.
+	helperPath := ""
+	if cfg.HelperPath != "" {
+		if fi, err := os.Stat(cfg.HelperPath); err == nil && fi.Mode().IsRegular() {
+			binDir := filepath.Dir(cfg.HelperPath)
+			name := filepath.Base(cfg.HelperPath)
+			mounts["/apptainer-bin"] = msb.Mount.Bind(binDir, msb.MountOptions{
+				Readonly:        true,
+				HostPermissions: msb.HostPermissionsMirror,
+			})
+			helperPath = "/apptainer-bin/" + name
+		} else {
+			sylog.Debugf("sandbox-helper %q not found on host; the in-guest helper call will fail", cfg.HelperPath)
+		}
+	}
 	shareHome := !cfg.NoHome && !cfg.Contain
 	if shareHome {
 		if home := caller.Dir; home != "" && home != "/" && isDir(home) {
@@ -165,12 +190,13 @@ func Exec(ctx context.Context, cfg *config.Config) (int, error) {
 	}
 
 	script := buildEngineScript(engineScriptParams{
-		Caller:  caller,
-		Action:  cfg.Command,
-		Offset:  offset,
-		Binds:   binds,
-		Cwd:     cwd,
-		Contain: cfg.Contain,
+		Caller:     caller,
+		Action:     cfg.Command,
+		Offset:     offset,
+		Binds:      binds,
+		Cwd:        cwd,
+		Contain:    cfg.Contain,
+		HelperPath: helperPath,
 	})
 
 	// execOpts that are safe in both the streaming (TTY) and blocking

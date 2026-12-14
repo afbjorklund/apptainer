@@ -72,6 +72,10 @@ type engineScriptParams struct {
 	Cwd string
 	// Contain matches the container engine's --contain (empty home and tmp).
 	Contain bool
+	// HelperPath is the guest path of the setuid helper binary (chroot +
+	// setuid + exec) bind-mounted into the VM, e.g. "/helper". The engine
+	// resolves it on the host and passes the guest mount point here.
+	HelperPath string
 }
 
 // isShellAction reports whether the requested action is the interactive
@@ -86,9 +90,10 @@ func isShellAction(action []string) bool {
 //
 // apptainer's identity model: the host's /etc/passwd is the source of truth.
 // The caller is always known (the host current user). The engine patches the
-// guest's /etc/passwd and /etc/group with the caller's row
-// (replace-or-append) and su's to the caller. It never defaults to root, and
-// never selects a user out of the image.
+// guest's /etc/passwd and /etc/group with the caller's row (replace-or-append)
+// and drops to the caller with a small setuid helper (chroot + setgid +
+// setuid + exec), mirroring the container engine's starter. It never defaults
+// to root, and never selects a user out of the image.
 //
 // In-guest steps (Phase 2 composition, unchanged):
 //
@@ -96,7 +101,8 @@ func isShellAction(action []string) bool {
 //  2. overlay it (lower) with the runtime's writable ext4 upper.
 //  3. patch the caller's /etc/passwd and /etc/group rows.
 //  4. bind the caller's host home into the merged root (when provided).
-//  5. chroot into the merged root and su to the caller (shell or action).
+//  5. run the action via the /helper setuid binary (chroot + privilege drop),
+//     so the SIF image need not ship a working `su`, `setpriv`, or PAM.
 func buildEngineScript(p engineScriptParams) string {
 	q := shellSingleQuote
 
@@ -174,69 +180,109 @@ func buildEngineScript(p engineScriptParams) string {
 	// the inherited PS1 directly and has no PROMPT_COMMAND.
 	const promptPin = `if [ -z "${PROMPT_COMMAND:-}" ]; then export PROMPT_COMMAND="PS1=\"${PS1}\"; unset PROMPT_COMMAND"; fi`
 
-	// Shell action: start the caller's shell in the cwd (home under
-	// --contain). The shell is resolved by the outer (root) shell from the
-	// (patched) image /etc/passwd (falling back to /bin/sh) and passed to
-	// the inner command as the positional $0 — this avoids relying on `su`
-	// preserving parent env, which busybox `su` does not.
-	shellInner :=
-		"cd " + q(cwdTarget) + " 2>/dev/null || cd ${HOME:-/} 2>/dev/null || cd /; " +
-			`export PS1="Apptainer> "; ` + promptPin + `; exec "$0"`
+	// The setuid helper (chroot + setgid + setuid + exec) is bind-mounted into
+	// the VM by the engine (parent dir as a virtiofs dir mount, so the file is
+	// executable). It does the privilege drop from the VM userland, so the SIF
+	// image need not ship a working `su`, `setpriv`, or PAM stack — only the
+	// command itself (and its interpreter, if a script). p.HelperPath is the
+	// guest path the engine resolved; the default is the standard install
+	// location in case it was not set.
+	helperPath := p.HelperPath
+	if helperPath == "" {
+		helperPath = "/apptainer-bin/sandbox-helper"
+	}
+	uidStr := strconv.FormatUint(uint64(p.Caller.UID), 10)
+	gidStr := strconv.FormatUint(uint64(p.Caller.GID), 10)
+
+	// The caller's home inside the guest (used for the WORKDIR fallback and
+	// the exported HOME); "/" when the caller has no real home.
+	home := p.Caller.Dir
+	if home == "" || home == "/" {
+		home = "/"
+	}
+
+	// WORKDIR is the in-root working directory the action starts in: the host
+	// cwd when it exists in the guest, else the caller's home, else "/". The
+	// existence tests are made against the merged root (outside the chroot);
+	// the value passed to the helper is the path inside it.
+	workdirExpr :=
+		"WORKDIR=" + q(cwdTarget) + "\n" +
+			"[ -d " + q("/merged"+p.Cwd) + " ] || WORKDIR=" + q(home) + "\n" +
+			"[ -d " + q("/merged"+home) + " ] || WORKDIR=/\n"
+
+	// Export the caller's identity environment for the target process (the
+	// helper inherits it and the final execvp preserves it), and pin the
+	// prompt. The target shell (bash) re-reads its profile and resets PS1, so
+	// the prompt is re-asserted through PROMPT_COMMAND.
+	identityEnv :=
+		"export HOME=" + q(home) + " USER=\"$CALLER_NAME\" LOGNAME=\"$CALLER_NAME\"\n" +
+			`export PS1="Apptainer> "; ` + promptPin + "\n"
+
+	// Shell action: start the caller's login shell (interactive). The shell is
+	// resolved from the (patched) image /etc/passwd, verified to exist in the
+	// image, falling back to /bin/sh. The helper execs it directly with the
+	// inherited (TTY) stdin/stdout.
 	shellTail :=
 		"USER_SHELL=$(awk -F: -v uid=\"$CALLER_UID\" '$3==uid { print $7; exit }' /merged/etc/passwd)\n" +
-			"if [ -z \"$USER_SHELL\" ] || ! command -v \"$USER_SHELL\" >/dev/null 2>&1; then\n" +
+			"if [ -z \"$USER_SHELL\" ] || [ ! -x \"/merged$USER_SHELL\" ]; then\n" +
 			"  USER_SHELL=/bin/sh\n" +
 			"fi\n" +
-			"exec chroot /merged su \"$CALLER_NAME\" -s \"$USER_SHELL\" -c " +
-			shellSingleQuote(shellInner) + ` "$USER_SHELL"`
+			workdirExpr +
+			identityEnv +
+			"exec \"$HELPER\" /merged " + uidStr + " " + gidStr + " \"$WORKDIR\" \"$USER_SHELL\"\n"
 
-	// run / exec / test: run the actual command (the action script) as the
-	// caller. Set PS1="Apptainer> " and pin it through PROMPT_COMMAND before
-	// dispatching, so any shell the action starts (e.g. `run` shelling out)
-	// keeps that prompt. The guest's PS1 can only come from busybox's
-	// built-in default (the image's 99-base.sh "Apptainer> " fallback only
-	// fires when PS1 is empty, and busybox ash always ships one), so it is
-	// set unconditionally rather than conditionally.
-	actionInner :=
-		"cd " + q(cwdTarget) +
-			` 2>/dev/null || cd ${HOME:-/} 2>/dev/null || cd /; ` +
-			apptainerEnv + `; ` +
-			`export PS1="Apptainer> "; ` +
-			promptPin + "; " +
-			actionShellString(p.Action)
+	// run / exec / test: run the image's action script as the caller, in the
+	// image's /bin/sh (which must exist for the image to be runnable at all).
+	// The env (APPTAINER_*, PS1, PROMPT_COMMAND, HOME) is inherited through
+	// the helper's execvp, so any shell the action starts keeps it.
 	actionTail :=
-		`exec chroot /merged su "$CALLER_NAME" -s /bin/sh -c ` + shellSingleQuote(actionInner)
+		workdirExpr +
+			identityEnv +
+			apptainerEnv + "\n" +
+			"exec \"$HELPER\" /merged " + uidStr + " " + gidStr + " \"$WORKDIR\" /bin/sh -c " +
+			shellSingleQuote(actionShellString(p.Action)) + "\n"
 
 	tail := actionTail
 	if isShellAction(p.Action) {
 		tail = shellTail
 	}
 
+	// The helper is delivered as a read-only virtiofs bind. The VM-root kernel
+	// will not execute files that live on virtiofs, so we copy the (static,
+	// ~85 KiB) helper onto the native, writable root disk and exec that copy.
+	// This keeps the SIF image out of the loop entirely: the image supplies
+	// only the command to run (and its interpreter), never the privilege-drop
+	// binary.
+	const nativeHelper = "/.apptainer/helper"
+	helperGuard :=
+		"mkdir -p /.apptainer 2>/dev/null || true\n" +
+			"HELPER=" + q(nativeHelper) + "\n" +
+			"if [ ! -x \"$HELPER\" ]; then\n" +
+			"  if ! { cp " + q(helperPath) + " \"$HELPER\" && chmod 0755 \"$HELPER\"; } 2>/dev/null; then\n" +
+			"    echo 'apptainer-sandbox: setuid helper " + helperPath + " is missing or unreadable; rebuild and reinstall apptainer' >&2\n" +
+			"    exit 1\n" +
+			"  fi\n" +
+			"fi\n" +
+			"export HELPER\n"
+
 	// Debug hook (host-gated via the APPTAINER_SANDBOX_DEBUG env var, passed
-	// into the guest exec with WithExecEnv): dump the caller's identity rows,
-	// the shadow file's stat, the image's `su` binary, and the image's PAM
-	// stack to stderr right before the final `su`. The `su` being diagnosed
-	// is the image's (run inside `chroot /merged`), so inspect it there, not
-	// the VM's (Alpine) su. A no-op on normal runs.
+	// into the guest exec with WithExecEnv): dump the caller's identity, the
+	// helper presence, and the caller's /etc/passwd + /etc/group rows to
+	// stderr before the final exec. A no-op on normal runs.
 	const debugHook = `if [ -n "${APPTAINER_SANDBOX_DEBUG:-}" ]; then
   {
     echo "=== apptainer-sandbox debug: caller=$CALLER_NAME uid=$CALLER_UID gid=$CALLER_GID shell=$CALLER_SHELL home=$CALLER_HOME"
+    echo "=== running uid/gid: $(id 2>&1)"
+    echo "=== helper ($HELPER):"
+    ls -l "$HELPER" 2>&1 || echo "(missing)"
+    echo "=== $HELPER (expect usage error if it runs):"
+    "$HELPER" 2>&1 | head -1; echo "helper-exec-exit=$?"
     echo "=== /merged/etc/passwd row for $CALLER_NAME:"
     grep "^$CALLER_NAME:" /merged/etc/passwd 2>/dev/null || echo "(no row)"
     echo "=== /merged/etc/group row for gid $CALLER_GID:"
     awk -F: -v g="$CALLER_GID" '$3==g' /merged/etc/group 2>/dev/null || echo "(no row)"
-    echo "=== /merged/etc/shadow row for $CALLER_NAME:"
-    grep "^$CALLER_NAME:" /merged/etc/shadow 2>/dev/null || echo "(no row or no file)"
-    echo "=== /merged/etc/shadow stat:"
-    ls -l /merged/etc/shadow 2>&1 || echo "(missing)"
-    echo "=== image su binary (inside chroot /merged):"
-    chroot /merged sh -c 's=$(command -v su 2>/dev/null); echo "su=$s"; readlink -f "$s" 2>/dev/null; su --version 2>&1' 2>&1 || echo "(su not found)"
-    echo "=== image /etc/pam.d/su:"
-    cat /merged/etc/pam.d/su 2>&1 || echo "(no /etc/pam.d/su)"
-    echo "=== image /etc/pam.d/common-auth:"
-    sed -e 's/^#/; /' /merged/etc/pam.d/common-auth 2>/dev/null || echo "(no common-auth)"
-    echo "=== image /etc/pam.d/common-session:"
-    sed -e 's/^#/; /' /merged/etc/pam.d/common-session 2>/dev/null || echo "(no common-session)"
+    echo "=== mount flags:"
+    grep -E "apptainer-bin|/merged|/squash|/sif" /proc/mounts 2>/dev/null
   } >&2
 fi`
 
@@ -244,7 +290,9 @@ fi`
 		"set -u",
 		identity,
 		"",
-		"# A production base image ships squashfuse; this is a no-op there.",
+		"# A production base image ships squashfuse; this is a no-op there. The",
+		"# privilege drop is done by the /helper binary (bind-mounted by the",
+		"# engine), so the image's own user-switching tools and PAM are unused.",
 		"command -v squashfuse >/dev/null 2>&1 || apk add --no-cache squashfuse >/dev/null 2>&1 || true",
 		"",
 		"mkdir -p /squash /up /wk /merged",
@@ -270,7 +318,8 @@ fi`
 		"",
 		"# The SIF's /dev is an empty placeholder. Bind the VM's real /dev over",
 		"# it so the guest has working device nodes (the caller is non-root and",
-		"# cannot mknod). This must happen as root, before su'ing to the caller.",
+		"# cannot mknod). This must happen as root, before the helper drops",
+		"# privileges.",
 		"mount --bind /dev /merged/dev 2>/dev/null || { mkdir -p /merged/dev && mount --bind /dev /merged/dev; }",
 		"",
 		"# Patch the caller's identity into /etc/passwd and /etc/group",
@@ -280,6 +329,9 @@ fi`
 		homeLine,
 		bindsLine,
 		containLine,
+		"",
+		"# Verify the setuid helper is present before we need it.",
+		helperGuard,
 		"",
 		debugHook,
 		"",
