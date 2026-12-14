@@ -27,7 +27,7 @@ is what the engines must preserve:
 - **Same working directory.** The shell starts in the caller's cwd, not `/`.
 - **Same home.** The caller's `$HOME` is shared with the container by
   default. `--contain` is the opt-out, not the default.
-- **Same environment.** `APPTAINER_*` variables, the `Apptainer> ` prompt,
+- **Same environment.** `APPTAINER_*` variables, the "Apptainer> " prompt,
   the SIF's `/.singularity.d/actions/*` scripts — all present and
   functional.
 
@@ -84,7 +84,7 @@ These stages map onto the `Operations` interface implemented by the
 container engine in `internal/pkg/runtime/engine/apptainer/`:
 
 | `Operations` method | Called from | Responsibility |
-|---|---|---|
+| --- | --- | --- |
 | `InitConfig` | stage1 | store config, re-parse `apptainer.conf` |
 | `PrepareConfig` | stage1 | validate + prepare the container config |
 | `CreateContainer` | master | mount setup, network setup |
@@ -147,7 +147,7 @@ separate set of devices.
 
 The user-visible surface is the same four actions, gated by a flag:
 
-```
+```text
 apptainer run   --sandbox [flags] <sif> [args...]
 apptainer exec  --sandbox [flags] <sif> [args...]
 apptainer shell --sandbox [flags] <sif>
@@ -163,7 +163,7 @@ plus resource flags (`--sandbox-cpus`, `--sandbox-mem`,
 The engine is gated behind the `sandbox_engine` build tag, added to
 `GO_TAGS` (non setuid) but **not** to `GO_TAGS_SUID`:
 
-```
+```make
 GO_TAGS      := ... oci_engine apptainer_engine fakeroot_engine sandbox_engine
 GO_TAGS_SUID := ... apptainer_engine fakeroot_engine
 ```
@@ -180,7 +180,7 @@ starter's four stages model a privileged multi-process launch; a microVM
 has a single coherent lifecycle — *create, exec, monitor, cleanup* — that
 is better modelled in-process from the CLI.
 
-```
+```text
 apptainer CLI
   └─ Launcher.Exec
         └─ execSandbox
@@ -202,7 +202,7 @@ sequenceDiagram
     MSB->>G: boot microVM
     E->>MSB: sb.Exec("/bin/sh -c <script>")
     MSB->>G: agentd runs the script
-    G->>G: squashfuse, overlay, chroot, su
+    G->>G: squashfuse, overlay, helper (chroot + setuid + exec)
     G-->>MSB: exit code
     MSB-->>E: exit code
     E->>MSB: Stop, Close, RemoveSandbox
@@ -224,38 +224,77 @@ sandbox engine delivers the SIF file to the guest and composes the root
    upper (`--sandbox-rootdisk`) to form `/merged`.
 4. Patch the caller's row into `/merged/etc/passwd` and `/etc/group`.
 5. Bind the caller's host home and any `-B/--bind` entries.
-6. `chroot /merged` and `su` to the caller.
+6. Drop to the caller and run the action via the `sandbox-helper`
+   privilege-drop binary (below).
+
+The host never mounts the SIF; the host only ships the file. This is what
+lets the engine stay rootless and avoid the host `IsUnprivileged()` /
+squashfs-driver fragility.
+
+#### Privilege drop — the sandbox-helper
+
+The caller's identity is applied by a small C helper
+(`cmd/sandbox-helper/helper.c`, installed as
+`libexec/apptainer/bin/sandbox-helper`) rather than by the image's own
+`su`/`setpriv`/PAM. It performs the same sequence of syscalls as the
+container engine's C starter:
+
+1. `chroot(rootfs)` — enter the merged root.
+2. `chdir(workdir)` — the caller's cwd (falling back to the home, then `/`).
+3. `setgroups(0, NULL)` — clear supplementary groups.
+4. `setgid(gid)` then `setuid(uid)` — drop to the caller.
+5. `execvp(command, ...)` — run the action, inheriting the environment the
+   engine script exported (`HOME`, `USER`, `PS1`, `APPTAINER_*`).
+
+The helper is a static musl binary, so it needs no runtime from either the
+VM base image or the SIF. It is delivered into the guest as a read-only
+virtiofs directory bind (`/apptainer-bin/`), then copied onto the VM's
+native root disk (`/.apptainer/helper`) before exec — the libkrun kernel
+refuses to execute files that live directly on a virtiofs mount.
+
+This removes a real dependency: the SIF image is only required to ship the
+command to run (and its shebang interpreter, if it is a script) — never a
+working `su`, `setpriv`, shadow file, or PAM stack.
+
+The helper exists to get proof-of-concept testing of the sandbox engine
+going. The chroot plus privilege-drop it performs is not yet part of the
+microsandbox SDK's *public* API — that capability exists only privately in
+microsandbox's Rust code today. So Apptainer carries its own C helper (and
+its own small Alpine boot image) to exercise the full flow end to end while
+the SDK catches up. The long-term plan is for microsandbox to expose the
+privilege drop as a first-class API function; when it does, the engine will
+call the SDK directly and the separate helper binary (and its virtiofs
+delivery and copy onto the native disk) retires.
 
 ```mermaid
 graph TB
     subgraph "Host"
         SIF[my.sif]
+        HEL[sandbox-helper<br/>libexec/apptainer/bin]
     end
     subgraph "microVM (libkrun)"
         subgraph "base image (alpine)"
             SF[squashfuse -o offset=N]
             OVL[overlay: lower=squash, upper=ext4]
-            CH[chroot /merged]
-            SU[su caller]
+            HB[cp to /.apptainer/helper]
+            HP[helper: chroot + setgid + setuid + exec]
         end
         SIF -->|virtiofs| SF
         SF --> OVL
-        OVL --> CH
-        CH --> SU
+        OVL --> HB
+        HEL -->|virtiofs| HB
+        HB --> HP
     end
 ```
-
-The host never mounts the SIF; the host only ships the file. This is what
-lets the engine stay rootless and avoid the host `IsUnprivileged()` /
-squashfs-driver fragility.
 
 #### Identity
 
 Same model as the container engine, implemented differently. The caller is
 resolved from the host `/etc/passwd` (`CallerFromHost`), and the engine
 *patches* that row into the guest's `/etc/passwd` and `/etc/group`
-(replace-or-append) before `su`-ing to it. Host identity wins. No
-`--user` flag, no SIF-side user selection, no root-defaulting.
+(replace-or-append) before dropping to it via the sandbox-helper. Host
+identity wins. No `--user` flag, no SIF-side user selection, no
+root-defaulting.
 
 #### Binds
 
@@ -284,7 +323,7 @@ does not depend on the host kernel's namespace behaviour.
 ## The two engines at a glance
 
 | Dimension | **Container engine** | **Sandbox engine** |
-|---|---|---|
+| --- | --- | --- |
 | Boots a VM? | no | yes, per launch |
 | Kernel the SIF runs in | the host kernel | a separate microVM kernel |
 | Isolation boundary | namespaces + cgroups | the VM (libkrun) |
@@ -478,11 +517,14 @@ setuid).
 
 **2. It is not emulating an operating system.**
 
-The sandbox engine does not boot a distro, does not run systemd, does not
-install packages into a guest. The "guest" is a minimal Alpine base image
-whose only job is to run one shell script: squashfuse the SIF partition,
-overlay it, chroot, su, exec the action. That is the same amount of
-"OS" as the container engine's stage2 (chroot into the SIF root, su to the
+The sandbox engine does not run systemd, does not install packages into a
+running guest, and does not provide a general-purpose OS. The "guest" is a
+minimal boot image — currently an Alpine base (a proof-of-concept stand-in;
+see *The microsandbox library* for the long-term direction of an
+Apptainer-shipped ext4) — whose only job is to run one shell script:
+squashfuse the SIF partition, overlay it, chroot, drop to the caller via
+the `sandbox-helper`, and exec the action. That is the same amount of "OS"
+as the container engine's stage2 (chroot into the SIF root, drop to the
 caller, exec the action). The difference is that the chroot is in a
 separate kernel instead of the host kernel.
 
@@ -558,7 +600,7 @@ The overhead of the isolation mechanism itself scales by orders of
 magnitude:
 
 | Isolation boundary | Theoretical overhead (magnitude) |
-|---|---|
+| --- | --- |
 | User namespace (container engine) | ~10 ms |
 | MicroVM (sandbox engine, libkrun) | ~100 ms |
 | Full VM (QEMU, Lima, Docker Machine) | ~10 s+ (cold) |
@@ -612,6 +654,27 @@ That is the entire Apptainer-side integration. No VMM code, no Rust, no
 kernel, no distro. The `sandbox_engine` build tag gates it behind the
 non setuid build. An untagged build has zero dependency on the SDK.
 
+Two parts of the current setup are proof-of-concept, chosen so the engine
+can be tested end to end today rather than kept as permanent Apptainer-side
+machinery. First, the **Alpine base image** (`alpine:3.25` OCI reference,
+plus the one-time `apk add squashfuse` when the image lacks it) is a
+stand-in boot root: it supplies the shell and the in-guest
+overlay/squashfuse tooling. Second, the **managed ext4 root disk**
+(`WithRootDisk(Flat)` / `--sandbox-rootdisk`) is the writable upper. The
+long-term direction is for Apptainer to **ship its own small ext4 image**
+(the writable root and the few guest-side tools it needs), built and
+versioned by Apptainer, rather than pull a distro image at first use. That
+removes the OCI pull, the `apk` dependency, and the `NetworkPublic`
+first-use path from the critical path, and leaves microsandbox to provide
+only the VMM, kernel, agent, and the chroot + privilege-drop (today the
+out-of-tree `sandbox-helper`).
+
+Neither part is a blocker. They are *good enough* for the sandbox engine to
+be a usable, testable feature now. When the engine goes into production,
+more options will likely be available from microsandbox and a richer set of
+production-grade boot images — but the current combination already delivers
+the full flow, which is the point of the proof of concept.
+
 ### The erofs convergence
 
 A note on formats: the microsandbox project is converging from OCI-layer
@@ -662,7 +725,7 @@ The user's command is indistinguishable from native Apptainer.
 ### How the "outside" differs from the sandbox engine
 
 | | **Sandbox engine** (in-tree) | **Lima / Docker image** (outside) |
-|---|---|---|
+| --- | --- | --- |
 | Who owns the VM | the `apptainer` binary, per launch | the user (persistent) |
 | Apptainer in the guest? | **no** | **yes** (PPA or Docker image) |
 | VM lifetime | one per action, torn down | long-lived, `limactl start/stop` |

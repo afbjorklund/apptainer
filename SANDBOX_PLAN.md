@@ -60,12 +60,12 @@ destination.
   bound into a VM that is running apptainer in apptainer, with host
   bind-mount gymnastics. Lane B materializes the SIF once on the host
   and hands the result to msb as a plain dir; no in-guest mounts.
-- **Deterministic squashfs read.** apptainer auto-selects between FUSE
-  and the kernel squashfs driver based on `IsUnprivileged()`. Root →
-  kernel driver (fragile, requires the in-guest mount path), non-root →
-  FUSE. For a microVM guest neither is comfortable. B's answer: force
-  the FUSE path on the host side and never touch squashfs inside the
-  guest. The guest gets a plain dir; no FUSE, no kernel squashfs.
+- **Deterministic squashfs read.** The SIF's squashfs partition is read
+  in the guest with `squashfuse -o offset=N` over the virtiofs-delivered
+  SIF file — the same FUSE mechanism apptainer uses unprivileged on the
+  host, with no dependence on the host kernel squashfs driver or
+  `IsUnprivileged()`. (The original "host-side read, no in-guest FUSE"
+  goal was superseded during implementation; see §Non-goals.)
 
 ## Non-goals — hard boundaries
 
@@ -76,16 +76,25 @@ destination.
 - **No kernel/init ownership.** `msb` + `libkrunfw` own the kernel, the
   guest agent (`agentd`), and guest init. apptainer owns only the Go SDK
   dependency and the config mapping.
-- **No in-guest FUSE.** Squashfs is read entirely on the host. The guest
-  receives a plain dir (ext4 / overlay upper via `WithRootDisk(Managed)`).
+- **Squashfs read path.** The SIF's squashfs partition is FUSE-mounted
+  in the guest with `squashfuse` (the SIF file is delivered to the guest
+  over virtiofs), alongside a writable ext4 root disk
+  (`WithRootDisk(Flat)` / `--sandbox-rootdisk`). This is the opposite of
+  the original "no in-guest FUSE" goal — the in-guest FUSE shim is the
+  current read path; the end state is a native kernel offset-mount (see
+  §Future improvements).
 - **No root-defaulting.** This is the explicit contrast with Docker and
   Podman, which default to running as root in the guest. apptainer
-  chooses the executing user from the SIF's `/etc/passwd` (the SIF is
-  the source of truth per apptainer's threat model: users trust the
-  images they run). If no sane non-root user exists, fail with a clear
-  error, do NOT fall back to root.
-- **No Docker/OCI images.** That's Lane A. Separate deliverable.
-- **No Windows, no ARM.** x86_64 only for the PoC.
+  mirrors the *host* user (the host's `/etc/passwd` is the source of
+  truth, per apptainer's identity model) and never selects a user out of
+  the image and never defaults to root. See §Phase 3.
+- **No Docker/OCI image *execution*.** The artifact is always a SIF —
+  OCI execution is Lane A, a separate deliverable. (The *boot base image*
+  is temporarily an Alpine OCI image, `alpine:3.25` — a proof-of-concept
+  stand-in; the long-term plan is an Apptainer-shipped ext4, see §Future
+  improvements.)
+- **Linux only.** No Windows or macOS. Both x86_64 and aarch64 are
+  supported; the PoC was developed and verified on aarch64.
 
 ## Dependency posture
 
@@ -483,8 +492,9 @@ kernel-squashfs.
 - **Guest `etc/passwd` / `etc/group` patching.** The in-guest script rewrites
   the caller's row (replace the same-uid/gid row, else append) so the guest
   always has a usable entry for the caller; the guest is then started with
-  `chroot … su <caller>` — the su target exists because we just wrote it, not
-  because the image happened to define it. Host identity wins, mirroring
+  a small `sandbox-helper` setuid binary (chroot + setgid + setuid + exec)
+  that drops to the caller — the caller exists because we just wrote its row,
+  not because the image happened to define it. Host identity wins, mirroring
   `internal/pkg/util/fs/files/passwd.go`.
 - **Interactive `shell` lands in the caller's home.** The engine resolves the
   caller's shell from the (patched) image `etc/passwd` (falling back to
@@ -511,9 +521,10 @@ kernel-squashfs.
   Non-TTY (piped/captured) invocations fall back to a blocking `Exec`.
   Host terminal is put in raw mode so Ctrl-C/D/EOF reach the guest.
 - **`/dev` in the guest.** The SIF's `/dev` is an empty placeholder and the
-  caller is non-root, so the guest can't create device nodes. The engine
-  bind-mounts the VM's real `/dev` over the merged root's `/dev` (as root,
-  before `su`), so the caller's shell has `/dev/null`, `/dev/tty`, etc.
+   caller is non-root, so the guest can't create device nodes. The engine
+   bind-mounts the VM's real `/dev` over the merged root's `/dev` (as root,
+   before the `sandbox-helper` drops privileges), so the caller's shell has
+   `/dev/null`, `/dev/tty`, etc.
 
 **Deliverable achieved (Phase 3):** `apptainer shell --sandbox --contain
 <sif>` and `apptainer run --sandbox --contain <sif>` both start an
@@ -807,9 +818,9 @@ Per `AGENTS.md`:
 
 ## Success criteria (PoC is done when)
 
-- `apptainer shell --sandbox <sif>` works interactively on a fresh
-  Ubuntu x86_64 host (no `/dev/kvm` required if libkrun has a
-  non-KVM fallback; verify in Phase 0).
+- `apptainer shell --sandbox <sif>` works interactively on a fresh Linux
+  host (developed and verified on aarch64; x86_64 is supported — no
+  `/dev/kvm` required when libkrun has a non-KVM fallback).
 - `apptainer run --sandbox <sif>` runs a custom `%runscript` from the
   SIF's data partition with the correct user + env.
 - `apptainer run --sandbox --sandbox-mem 512 <sif>` OOMs
@@ -821,10 +832,9 @@ Per `AGENTS.md`:
 - `apptainer --sandbox --instance` + `apptainer instance stop` works
   end-to-end.
 - No `apptainer` binary in the guest.
-- No in-guest FUSE; no in-guest kernel-squashfs mount.
 - No setuid starter in this code path.
-- No root-defaulting; the executing user is always the mirror of the
-  caller (or an explicit `--user`), never `uid 0`.
+- No root-defaulting; the executing user is always the mirror of the host
+  caller, never `uid 0` (there is no `--user` flag — see §Errata).
 - E2E suite green on the PoC branch.
 - A user with the installed apptainer binary can run a SIF in an
   isolated microVM **without reading any docs**. This is the
@@ -922,5 +932,70 @@ current PoC, which is unblocked and has a working path today.
      filesystem formats (squashfs/erofs) and both execution engines
      (namespace/microVM) are first-class.
 
-   This is the "naming things is hard" decision to take up at the 2.0
-   launch; it is deliberately *not* a PoC deliverable.
+    This is the "naming things is hard" decision to take up at the 2.0
+    launch; it is deliberately *not* a PoC deliverable.
+
+---
+
+## Errata
+
+This plan is a point-in-time record of the proof-of-concept evaluation; it
+is not the authoritative reference (that belongs in the userdocs and
+admindocs repos) and is not long-lived. Some earlier "design" statements
+above describe the approach the spike assumed, not what was actually
+implemented. The following corrections take precedence over the
+contradicting bullets and are the current truth for the feature.
+
+1. **The squashfs read path is in-guest FUSE, not host-side.** The
+   original "no in-guest FUSE / host materialises the dir" goal (see §
+   Non-goals and the Phase 0/2 sub-tasks) was superseded. The SIF file is
+   delivered to the guest over virtiofs and its squashfs partition is read
+   in the guest with `squashfuse -o offset=N`. The "Dissolves the
+   cumbersome-mounts" and "Deterministic squashfs read" rationale bullets
+   still hold in spirit (no dependence on the host kernel squashfs driver
+   or `IsUnprivileged()`), but the mechanism is the in-guest FUSE shim,
+   which is the current, working path.
+
+2. **There is no `--user` flag, and the user is never chosen out of the
+   image.** The engine mirrors the *host* user (host `/etc/passwd` is the
+   source of truth), patches the caller's row into the guest's
+   `/etc/passwd` / `/etc/group`, and drops to it via the `sandbox-helper`
+   (chroot + setgid + setuid + exec). Any statement that the engine
+   "selects the SIF's first non-root user" (Phase 0 `WithUser` finding,
+   Phase 3 revision note, and the `No root-defaulting` bullet's parenthetical)
+   is superseded. There is no `--user` flag. See §Phase 3 (revised).
+
+3. **Privilege drop uses the `sandbox-helper` C binary, not the image's
+   `su`/`setpriv`/PAM.** Any "chroot … su &lt;caller&gt;" phrasing (Phase 3,
+   the Phase 0 `WithUser` notes) is superseded. The helper is a static
+   musl binary installed under `libexec/apptainer/bin`, delivered to the
+   guest over virtiofs and copied to the native root disk before exec. It
+   exists to make the PoC testable today because the chroot + privilege-drop
+   is not yet a *public* microsandbox API function. See
+   `SANDBOX_ARCHITECTURE.md`, *Privilege drop — the sandbox-helper*.
+
+4. **The boot base image is a temporary Alpine OCI image.** The plan's
+   "No bundled distro / no `WithImage("alpine")`" and "No Docker/OCI
+   images" statements referred to the *artifact* (which stays a SIF) and to
+   bundling a distro. They do not apply to the *boot base image*, which is
+   currently `alpine:3.25` pulled at first use (plus a one-time
+   `apk add squashfuse`). This is a proof-of-concept stand-in; the
+   long-term direction is an Apptainer-shipped ext4 base image. See
+   `SANDBOX_ARCHITECTURE.md`, *The microsandbox library: what it absorbed*.
+
+5. **Architecture is x86_64 *and* aarch64, not "x86_64 only".** The PoC was
+   developed and verified on aarch64 (Ubuntu 24.04). Drop any "No ARM /
+   x86_64 only for the PoC" reading; the engine is arch-agnostic and Linux-only
+   (no Windows/macOS).
+
+6. **Phase 5 and Phase 6 are implemented**, not "pending e2e" in the sense
+   of being unfinished: the code for image/archive binds and lifecycle/IPC/
+   signals is in-tree and unit-tested; only the live `e2e/` run (which needs
+   sudo and a microVM host) remains to be exercised in CI. The "pending e2e"
+   markers in those phases mean *the e2e suite run is the open gate*, not that
+   the feature is absent.
+
+7. **`apptainer instance stop` is still not wired to the microVM.** Start-only
+   instance mode is the deliverable; driving `sb.Stop`/`RemoveSandbox` for a
+   microVM instance needs a small backward-compatible extension of the shared
+   `internal/pkg/instance` API and is a separate follow-up (Phase 6 "Not done").
