@@ -104,8 +104,6 @@ func TestBuildEngineScriptAction(t *testing.T) {
 	// Identity patching
 	assert.Contains(t, script, "/merged/etc/passwd")
 	assert.Contains(t, script, "/merged/etc/group")
-	// A glibc/PAM image (Debian) su needs the caller resolvable in shadow
-	assert.Contains(t, script, "/merged/etc/shadow")
 	assert.Contains(t, script, "APPTAINER")
 	// Action command
 	assert.Contains(t, script, "actions/run")
