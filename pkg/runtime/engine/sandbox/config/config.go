@@ -36,7 +36,7 @@ const (
 	// tooling used to compose the SIF's read-only content into a writable
 	// root. Production builds bundle a pre-built image (no runtime download);
 	// this default pulls a small base and installs what it needs at first use.
-	DefaultBaseImage = "alpine:3.22"
+	DefaultBaseImage = "alpine:3.25"
 	// FlatRootMinMiB is the microsandbox minimum size (MiB) for a flat ext4
 	// root disk; requests below it are rejected by the runtime.
 	FlatRootMinMiB = 256
